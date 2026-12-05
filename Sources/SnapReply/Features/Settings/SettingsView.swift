@@ -13,15 +13,12 @@ struct SettingsView: View {
     @AppStorage(ReplyStyle.toneKey) private var replyTone = ReplyTone.gentle.rawValue
     @AppStorage(ReplyStyle.noteKey) private var replyNote = ""
 
+    @State private var usage: [ProviderID: UsageTotals] = [:]
     @State private var scoutFolders = AppSettings.scoutFolders
-    @State private var keyText = ""            // mirrors the saved key; edits auto-save
-    @State private var lastSavedKey = ""
-    @State private var saveTask: Task<Void, Never>?
-    @State private var showKey = false
+    @State private var hasKey = APIKeyStore.readKey() != nil
     @State private var models: [String] = ModelCatalog.fallback
     @State private var loadingModels = false
     @State private var status: (text: String, ok: Bool)?
-    @State private var testing = false
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -30,44 +27,25 @@ struct SettingsView: View {
             captureSection
             replyStyleSection
             scoutSection
+            usageSection
             generalSection
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 860)
+        .frame(width: 560, height: 940)
         .onAppear {
-            keyText = APIKeyStore.readKey() ?? ""
-            lastSavedKey = keyText
+            refreshUsage()
+            hasKey = APIKeyStore.readKey() != nil
             if hasKey { loadModels() }
         }
-        .onChange(of: keyText) { _, _ in scheduleSave() }
-        .onDisappear { flushSave() }
     }
 
     // MARK: Sections
 
     private var apiSection: some View {
         Section("OpenAI API key") {
-            HStack {
-                Group {
-                    if showKey { TextField("sk-…", text: $keyText) }
-                    else { SecureField("sk-…", text: $keyText) }
-                }
-                .textContentType(.password)
-                .autocorrectionDisabled()
-                if !keyText.isEmpty {
-                    Button { keyText = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .help(tr("Xoá key", "Clear key"))
-                }
-                Button { showKey.toggle() } label: { Image(systemName: showKey ? "eye.slash" : "eye") }
-                    .buttonStyle(.borderless)
-                    .help(showKey ? tr("Ẩn key", "Hide key") : tr("Hiện key", "Show key"))
-            }
-            HStack {
-                Button(testing ? tr("Đang thử…", "Testing…") : tr("Thử kết nối", "Test connection")) { test() }
-                    .disabled(!hasKey || testing)
-                if let status { Text(status.text).font(.caption).foregroundStyle(status.ok ? .green : .red) }
+            APIKeyEditor { saved in
+                hasKey = saved
+                if saved { loadModels() }
             }
             HStack {
                 Picker("Model", selection: $model) {
@@ -83,6 +61,7 @@ struct SettingsView: View {
             Text(tr("Mặc định \(AppSettings.defaultModel). Model cần hỗ trợ ảnh. Bấm ⟳ để lấy danh sách theo key của bạn.",
                     "Default \(AppSettings.defaultModel). The model must support images. Press ⟳ to list the models your key can use."))
                 .font(.caption).foregroundStyle(.secondary)
+            if let status { Text(status.text).font(.caption).foregroundStyle(status.ok ? .green : .red) }
         }
     }
 
@@ -162,6 +141,35 @@ struct SettingsView: View {
         }
     }
 
+    private var usageSection: some View {
+        Section(tr("Mức dùng tháng này", "Usage this month")) {
+            ForEach(ProviderID.allCases, id: \.rawValue) { p in
+                let u = usage[p] ?? UsageTotals()
+                LabeledContent(p.title) {
+                    Text(usageText(p, u)).font(.callout.monospacedDigit()).foregroundStyle(u.calls == 0 ? .secondary : .primary)
+                }
+            }
+            Text(tr("Chỉ tính các lần gọi từ app này. OpenAI API là tiền thật theo token (xem đơn giá model của bạn). Claude Code hiện số quy đổi theo giá niêm yết, không phải số tiền bạn trả với gói. Codex chỉ đếm số lần.",
+                    "Counts calls made by this app only. OpenAI API is billed per token (see your model's pricing). Claude Code shows a list-price equivalent, not what your plan charges. Codex counts calls only."))
+                .font(.caption).foregroundStyle(.secondary)
+            Button(tr("Đặt lại số liệu", "Reset counters")) { UsageTracker.shared.reset(); refreshUsage() }
+        }
+    }
+
+    private func usageText(_ p: ProviderID, _ u: UsageTotals) -> String {
+        guard u.calls > 0 else { return tr("chưa dùng", "not used") }
+        let calls = tr("\(u.calls) lần", "\(u.calls) calls")
+        switch p {
+        case .codex: return calls
+        case .openai: return "\(calls) · \(UsageTracker.compact(u.inputTokens)) in / \(UsageTracker.compact(u.outputTokens)) out"
+        case .claude: return "\(calls) · \(UsageTracker.compact(u.inputTokens)) in / \(UsageTracker.compact(u.outputTokens)) out · ≈ $" + String(format: "%.2f", u.costUSD)
+        }
+    }
+
+    private func refreshUsage() {
+        usage = Dictionary(uniqueKeysWithValues: ProviderID.allCases.map { ($0, UsageTracker.shared.totals(for: $0)) })
+    }
+
     private var generalSection: some View {
         Section(tr("Chung", "General")) {
             Picker(tr("Ngôn ngữ / Language", "Language / Ngôn ngữ"), selection: $language) {
@@ -187,8 +195,6 @@ struct SettingsView: View {
     /// Always contains the currently selected model so the Picker never shows blank.
     private var modelChoices: [String] { models.contains(model) ? models : [model] + models }
 
-    private var hasKey: Bool { !keyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
     private func loadModels() {
         loadingModels = true
         Task {
@@ -196,52 +202,6 @@ struct SettingsView: View {
             else { status = (tr("Không tải được danh sách model, dùng danh sách mặc định",
                                 "Could not load the model list, using the default list"), false) }
             loadingModels = false
-        }
-    }
-
-    /// Auto-save shortly after typing/pasting stops; an emptied field removes the key.
-    private func scheduleSave() {
-        saveTask?.cancel()
-        saveTask = Task {
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            if !Task.isCancelled { persistKey(reloadModels: true) }
-        }
-    }
-
-    private func flushSave() {
-        saveTask?.cancel()
-        persistKey(reloadModels: false)
-    }
-
-    private func persistKey(reloadModels: Bool) {
-        let trimmed = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != lastSavedKey else { return }
-        if trimmed.isEmpty {
-            APIKeyStore.deleteKey()
-            lastSavedKey = ""
-            status = (tr("Đã xoá key", "Key removed"), true)
-        } else if APIKeyStore.saveKey(trimmed) {
-            lastSavedKey = trimmed
-            status = (tr("Đã lưu", "Saved"), true)
-            if reloadModels { loadModels() }
-        } else {
-            status = (tr("Không lưu được key", "Could not save the key"), false)
-        }
-    }
-
-    private func test() {
-        flushSave()
-        testing = true
-        status = nil
-        let m = model
-        Task {
-            do {
-                try await OpenAIClient(model: m.trimmingCharacters(in: .whitespaces).isEmpty ? AppSettings.defaultModel : m).ping()
-                status = (tr("Kết nối OK", "Connection OK"), true)
-            } catch {
-                status = (error.localizedDescription, false)
-            }
-            testing = false
         }
     }
 

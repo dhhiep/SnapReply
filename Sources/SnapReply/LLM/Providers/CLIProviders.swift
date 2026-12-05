@@ -32,6 +32,9 @@ enum ClaudeCLI {
         if (j["is_error"] as? Bool) == true || r.code != 0 {
             throw LLMError.provider((j["result"] as? String).map { String($0.prefix(300)) } ?? CLIError.summary(r))
         }
+        let u = j["usage"] as? [String: Any]
+        UsageTracker.shared.record(.claude, input: (u?["input_tokens"] as? Int) ?? 0, output: (u?["output_tokens"] as? Int) ?? 0,
+                                   costUSD: (j["total_cost_usd"] as? Double) ?? 0)
         return Output(text: (j["result"] as? String) ?? "", structured: j["structured_output"])
     }
 }
@@ -53,6 +56,7 @@ enum CodexCLI {
         let fileText = (try? String(contentsOf: outFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let text = fileText.isEmpty ? r.out.trimmingCharacters(in: .whitespacesAndNewlines) : fileText
         if r.code != 0 && text.isEmpty { throw LLMError.provider(CLIError.summary(r)) }
+        UsageTracker.shared.record(.codex)          // Codex does not report tokens in a stable way: count calls only
         return text
     }
 }

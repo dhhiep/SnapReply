@@ -32,7 +32,12 @@ enum LLMError: LocalizedError {
 /// OpenAI Responses API client: streaming translate + structured-output draft.
 struct OpenAIClient {
     var model: String = AppSettings.model
+    var session: URLSession = .shared                 // tests inject a mock session
+    var retryDelays: [Double] = [0.8, 2.0]            // waits before retry 1 and 2 (transient failures only)
     private let base = URL(string: "https://api.openai.com/v1")!
+
+    /// HTTP statuses worth retrying (rate limit / overloaded / gateway hiccups).
+    static let transientStatuses: Set<Int> = [429, 500, 502, 503, 504]
 
     // MARK: Translate (streaming text)
 
@@ -60,13 +65,27 @@ struct OpenAIClient {
                         "stream": true,
                     ]
                     let req = try makeRequest(path: "responses", body: body)
-                    let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-                    guard let http = resp as? HTTPURLResponse else { throw LLMError.badOutput }
-                    if http.statusCode != 200 {
-                        var data = Data()
-                        for try await b in bytes { data.append(b); if data.count > 4000 { break } }
-                        throw LLMError.from(status: http.statusCode, body: data)
+                    var attempt = 0
+                    var connected: (URLSession.AsyncBytes, HTTPURLResponse)?
+                    while connected == nil {
+                        do {
+                            let (b, resp) = try await session.bytes(for: req)
+                            guard let h = resp as? HTTPURLResponse else { throw LLMError.badOutput }
+                            if h.statusCode == 200 { connected = (b, h); break }
+                            var data = Data()
+                            for try await x in b { data.append(x); if data.count > 4000 { break } }
+                            if Self.transientStatuses.contains(h.statusCode), attempt < retryDelays.count {
+                                try await Task.sleep(nanoseconds: UInt64(Self.waitSeconds(h, default: retryDelays[attempt]) * 1e9))
+                                attempt += 1
+                                continue
+                            }
+                            throw LLMError.from(status: h.statusCode, body: data)
+                        } catch let e as URLError where Self.isTransient(e) && attempt < retryDelays.count {
+                            try await Task.sleep(nanoseconds: UInt64(retryDelays[attempt] * 1e9))
+                            attempt += 1
+                        }
                     }
+                    guard let (bytes, _) = connected else { throw LLMError.badOutput }
                     for try await line in bytes.lines {
                         guard line.hasPrefix("data: ") else { continue }
                         let payload = String(line.dropFirst(6))
@@ -77,6 +96,8 @@ struct OpenAIClient {
                         switch type {
                         case "response.output_text.delta":
                             if let delta = j["delta"] as? String { cont.yield(delta) }
+                        case "response.completed":
+                            UsageTracker.shared.recordOpenAI(usage: (j["response"] as? [String: Any])?["usage"] as? [String: Any])
                         case "response.failed", "error":
                             throw LLMError.badOutput
                         default: break
@@ -246,9 +267,39 @@ struct OpenAIClient {
         return req
     }
 
+    /// One request with up to `retryDelays.count` retries on transient HTTP statuses or dropped connections.
     private func send(_ req: URLRequest) async throws -> (Data, URLResponse) {
-        do { return try await URLSession.shared.data(for: req) }
-        catch { throw LLMError.network(error.localizedDescription) }
+        var attempt = 0
+        while true {
+            do {
+                let (data, resp) = try await session.data(for: req)
+                if let h = resp as? HTTPURLResponse, Self.transientStatuses.contains(h.statusCode), attempt < retryDelays.count {
+                    try await Task.sleep(nanoseconds: UInt64(Self.waitSeconds(h, default: retryDelays[attempt]) * 1e9))
+                    attempt += 1
+                    continue
+                }
+                if (resp as? HTTPURLResponse)?.statusCode == 200 { UsageTracker.shared.recordOpenAI(responseData: data) }
+                return (data, resp)
+            } catch let e as URLError where Self.isTransient(e) && attempt < retryDelays.count {
+                try await Task.sleep(nanoseconds: UInt64(retryDelays[attempt] * 1e9))
+                attempt += 1
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw LLMError.network(error.localizedDescription)
+            }
+        }
+    }
+
+    static func isTransient(_ e: URLError) -> Bool {
+        [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet, .secureConnectionFailed]
+            .contains(e.code)
+    }
+
+    /// Honours a short `Retry-After` header, otherwise uses the default backoff.
+    static func waitSeconds(_ h: HTTPURLResponse, default d: Double) -> Double {
+        if let v = h.value(forHTTPHeaderField: "Retry-After"), let secs = Double(v), secs > 0, secs <= 5 { return secs }
+        return d
     }
 }
 
