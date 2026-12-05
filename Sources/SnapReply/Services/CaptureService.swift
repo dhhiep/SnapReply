@@ -23,6 +23,14 @@ enum CaptureService {
 
 /// Local OCR with Apple Vision (on-device, no network).
 enum OCRService {
+    /// Preferred Vision languages, in priority order; filtered to what this macOS supports (never empty).
+    static func recognitionLanguages(supported: [String]) -> [String] {
+        let preferred = ["en-US", "vi-VT", "ja-JP", "ko-KR", "zh-Hans", "zh-Hant", "fr-FR", "de-DE", "es-ES",
+                         "pt-BR", "it-IT", "ru-RU", "th-TH", "ar-SA"]
+        let langs = preferred.filter { supported.contains($0) }
+        return langs.isEmpty ? ["en-US"] : langs
+    }
+
     static func recognize(_ url: URL) async -> String {
         await Task.detached(priority: .userInitiated) { () -> String in
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -30,10 +38,9 @@ enum OCRService {
             let req = VNRecognizeTextRequest()
             req.recognitionLevel = .accurate
             req.usesLanguageCorrection = true
-            // English + Vietnamese when this macOS supports them, with auto language detection
+            // Every language the app can read/reply in (those this macOS supports), with automatic detection.
             let supported = (try? req.supportedRecognitionLanguages()) ?? []
-            let langs = ["en-US", "vi-VT"].filter { supported.contains($0) }
-            req.recognitionLanguages = langs.isEmpty ? ["en-US"] : langs
+            req.recognitionLanguages = recognitionLanguages(supported: supported)
             req.automaticallyDetectsLanguage = true
             try? VNImageRequestHandler(cgImage: cg).perform([req])
             let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }

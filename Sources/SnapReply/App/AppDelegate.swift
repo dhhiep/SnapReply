@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hud = ScrollCaptureHUDController()
     private let threadPicker = ThreadPickerController()
     private let threadsWindow = ThreadsWindowController()
+    private let onboarding = OnboardingWindowController()
     private var settingsWindow: NSWindow?
     private var busy = false                       // a capture flow is in progress
     private var scrollFinish: (() -> Void)?        // set while a scroll capture is recording
@@ -45,7 +46,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
-        if APIKeyStore.readKey() == nil { openSettings() }
+        // First run: the guide covers the key, permission and shortcuts. Later launches without a key open Settings.
+        if !OnboardingWindowController.isDone { onboarding.show() } else if APIKeyStore.readKey() == nil { openSettings() }
     }
 
     // MARK: Menus
@@ -110,6 +112,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(recentItem)
 
         menu.addItem(.separator())
+        let guide = NSMenuItem(title: tr("Hướng dẫn ban đầu…", "Welcome guide…"), action: #selector(showOnboarding), keyEquivalent: "")
+        guide.target = self
+        menu.addItem(guide)
         let settings = NSMenuItem(title: tr("Cài đặt…", "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
@@ -152,6 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.startThreadFlow() }
     }
     @objc private func openThreadsWindow() { threadsWindow.show() }
+    @objc private func showOnboarding() { onboarding.show() }
     @objc private func scrollCaptureFromMenu() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.startScrollCapture() }
     }

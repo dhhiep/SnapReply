@@ -75,7 +75,7 @@ enum LLMRouter {
     static func polish(_ sel: ProviderSelection, text: String, context: String?) async throws -> PolishResult {
         var prompt = ""
         if let context { prompt += "Conversation context (oldest first):\n\(context)\n\n" }
-        prompt += "English text to polish:\n\(text)"
+        prompt += "Text to polish (written in \(OutputLanguage.reply.english)):\n\(text)"
         let d = try await structured(sel, system: PromptLibrary.polishSystem, prompt: prompt, name: "polish",
                                      schema: PromptLibrary.polishSchema,
                                      jsonHint: "{\"polished\":\"...\",\"back_translation_vi\":\"...\",\"notes_vi\":[\"...\"]}")
