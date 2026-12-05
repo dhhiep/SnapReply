@@ -8,6 +8,8 @@ struct SettingsView: View {
     @AppStorage(AppSettings.sendImageKey) private var sendImage = true
     @AppStorage(AppSettings.explainModeKey) private var explainMode = ExplainMode.gist.rawValue
     @AppStorage(AppSettings.imageRetentionKey) private var retentionDays = 30
+    @AppStorage(OutputLanguage.explainKey) private var explainCode = OutputLanguage.vietnamese.code
+    @AppStorage(OutputLanguage.replyKey) private var replyCode = OutputLanguage.englishLanguage.code
     @AppStorage(ReplyStyle.optionCountKey) private var optionCount = 2
     @AppStorage(ReplyStyle.lengthKey) private var replyLength = ReplyLength.short.rawValue
     @AppStorage(ReplyStyle.toneKey) private var replyTone = ReplyTone.gentle.rawValue
@@ -25,13 +27,14 @@ struct SettingsView: View {
         Form {
             apiSection
             captureSection
+            contentLanguageSection
             replyStyleSection
             scoutSection
             usageSection
             generalSection
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 940)
+        .frame(width: 580, height: 1000)
         .onAppear {
             refreshUsage()
             hasKey = APIKeyStore.readKey() != nil
@@ -81,6 +84,20 @@ struct SettingsView: View {
                       "Understands layout and speakers better. The image is sent to OpenAI.")
                  : tr("Chỉ gửi chữ đọc bằng Apple Vision. Ảnh không rời khỏi máy.",
                       "Only text read by Apple Vision is sent. The image never leaves this Mac."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var contentLanguageSection: some View {
+        Section(tr("Ngôn ngữ nội dung", "Content languages")) {
+            Picker(tr("Giải thích / dịch bằng", "Explain / translate in"), selection: $explainCode) {
+                ForEach(OutputLanguage.all) { Text($0.display).tag($0.code) }
+            }
+            Picker(tr("Viết câu trả lời bằng", "Write replies in"), selection: $replyCode) {
+                ForEach(OutputLanguage.all) { Text($0.display).tag($0.code) }
+            }
+            Text(tr("Ví dụ: chọn Giải thích = 日本語 và Trả lời = English thì phần Ý chính, bản dịch, chat, tóm tắt hiện bằng tiếng Nhật; câu trả lời viết bằng tiếng Anh để bạn copy, kèm dòng nhỏ tiếng Nhật giải thích câu đó nói gì. Ý bạn muốn trả lời có thể gõ bằng bất kỳ ngôn ngữ nào. Đây khác với ngôn ngữ giao diện app (mục Chung).",
+                    "Example: set Explain = 日本語 and Replies = English: the gist, translation, chat and summaries appear in Japanese; replies are written in English for you to copy, with a small Japanese line explaining what each says. Your own idea can be typed in any language. This is separate from the app's interface language (General)."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

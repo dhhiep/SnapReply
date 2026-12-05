@@ -44,6 +44,7 @@ struct QuickReplyView: View {
             Text(AppSettings.explainMode == .gist ? tr("Ý chính", "Gist") : tr("Bản dịch", "Translation"))
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
+            LanguageMenu { vm.languageChanged(explainChanged: $0) }
             convertMenu
             Button { vm.close() } label: { Image(systemName: "xmark.circle.fill") }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -65,7 +66,7 @@ struct QuickReplyView: View {
                 }
             }
         } label: {
-            Label(tr("Chuyển thành thread", "Convert to thread"), systemImage: "arrow.up.right.square")
+            Label(tr("Thành thread", "To thread"), systemImage: "arrow.up.right.square")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -190,7 +191,7 @@ struct QuickReplyView: View {
 
     private var replyContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField(tr("Ý bạn muốn trả lời… · /polish <English> để sửa câu", "What do you want to say? · /polish <English> to improve text"), text: $vm.idea, axis: .vertical)
+            TextField(tr("Ý bạn muốn trả lời… · /polish <câu> để sửa câu", "What do you want to say? · /polish <text> to improve it"), text: $vm.idea, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...4)
                 .focused($focus, equals: .idea)

@@ -142,8 +142,9 @@ struct ThreadDetailView: View {
             }
             HStack(spacing: 8) {
                 ProviderPickerRow()
+                LanguageMenu()
                 Spacer()
-                Text(tr("Chat · /draft <ý> · /polish <English> · /scout <câu hỏi code>", "Chat · /draft <idea> · /polish <English> · /scout <code question>"))
+                Text(tr("Chat · /draft <ý> · /polish <câu> · /scout <câu hỏi code>", "Chat · /draft <idea> · /polish <text> · /scout <code question>"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {
@@ -333,7 +334,7 @@ private struct PolishRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(tr("Sửa câu tiếng Anh", "Polished English"), systemImage: "pencil.and.outline").font(.caption).foregroundStyle(.secondary)
+            Label(tr("Câu đã sửa", "Polished text"), systemImage: "pencil.and.outline").font(.caption).foregroundStyle(.secondary)
             Text(message.idea).font(.callout).foregroundStyle(.secondary).strikethrough(true, color: .secondary.opacity(0.5))
                 .fixedSize(horizontal: false, vertical: true)
             if let o = message.options.first {

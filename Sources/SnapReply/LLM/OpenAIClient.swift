@@ -122,7 +122,7 @@ struct OpenAIClient {
         var content: [[String: Any]] = []
         var text = ""
         if let context { text += "Earlier in this conversation (oldest first):\n\(context)\n\n" }
-        text += "User idea (Vietnamese): \(idea)\n"
+        text += "User idea (any language, usually \(OutputLanguage.explain.english)): \(idea)\n"
         if ocrText.isEmpty, !jpegs.isEmpty {
             text += "The conversation is in the attached screenshot(s) (consecutive tiles, top to bottom, may overlap)."
             content.append(["type": "input_text", "text": text])

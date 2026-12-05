@@ -93,8 +93,8 @@ struct OnboardingView: View {
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 12) {
             title("Chào mừng đến SnapReply", "Welcome to SnapReply")
-            Text(tr("Chụp một đoạn tin nhắn tiếng Anh → hiểu ý → nhập ý bạn bằng tiếng Việt → nhận câu trả lời tiếng Anh ngắn, tự nhiên, lịch sự (tự copy).",
-                    "Capture an English message → get the gist → type your idea in Vietnamese → receive a short, natural, polite English reply (auto-copied)."))
+            Text(tr("Chụp một đoạn tin nhắn → hiểu ý (bằng ngôn ngữ bạn chọn) → nhập ý của bạn → nhận câu trả lời ngắn, tự nhiên, lịch sự bằng ngôn ngữ cần dùng (tự copy). Mặc định: giải thích tiếng Việt, trả lời tiếng Anh; đổi trong Cài đặt → Ngôn ngữ nội dung.",
+                    "Capture a message → get the gist (in the language you choose) → type your idea → receive a short, natural, polite reply in the language you need (auto-copied). Default: explain in Vietnamese, reply in English; change it in Settings → Content languages."))
             VStack(alignment: .leading, spacing: 8) {
                 Label { md(tr("**Quick Reply** — chụp, thảo luận thêm, soạn trả lời ngay, không lưu.", "**Quick Reply** — capture, discuss, draft right away, nothing stored.")) } icon: { Image(systemName: "bolt") }
                 Label { md(tr("**Normal mode** — theo từng thread: lịch sử, chat, tóm tắt, `/draft`, `/polish`, `/scout`.", "**Normal mode** — per-thread history, chat, summary, `/draft`, `/polish`, `/scout`.")) } icon: { Image(systemName: "bubble.left.and.bubble.right") }

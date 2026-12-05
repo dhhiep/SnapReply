@@ -69,6 +69,12 @@ final class QuickReplyViewModel: ObservableObject {
         draftState = e.options.isEmpty ? .idle : .done
     }
 
+    /// The language menu changed: re-read the capture in the new explain language.
+    func languageChanged(explainChanged: Bool) {
+        guard explainChanged, imageURL != nil, translateState != .idle else { return }
+        startTranslate()
+    }
+
     func startTranslate() {
         guard let imageURL else { return }
         translateTask?.cancel()
