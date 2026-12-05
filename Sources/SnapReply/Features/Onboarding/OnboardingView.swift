@@ -157,7 +157,11 @@ struct OnboardingView: View {
             title("Phím tắt", "Shortcuts")
             Text(tr("Bấm vào phím để đổi (cần ít nhất một phím ⌘ ⌥ ⌃ ⇧).", "Click a shortcut to change it (needs at least one of ⌘ ⌥ ⌃ ⇧)."))
             ForEach(HotkeyAction.allCases, id: \.self) { a in
-                LabeledContent(a.title) { ShortcutRecorderView(action: a) }
+                HStack(spacing: 12) {
+                    Text(a.title).frame(width: 210, alignment: .leading)   // same label width → recorders line up
+                    ShortcutRecorderView(action: a)
+                    Spacer(minLength: 0)
+                }
             }
             Text(tr("Bạn đổi lại được bất cứ lúc nào trong Cài đặt.", "You can change these any time in Settings."))
                 .font(.callout).foregroundStyle(.secondary)

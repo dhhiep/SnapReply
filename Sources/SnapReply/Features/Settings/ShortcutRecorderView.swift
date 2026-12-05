@@ -12,8 +12,11 @@ struct ShortcutRecorderView: View {
 
     var body: some View {
         HStack {
-            Button(recording ? tr("Nhấn tổ hợp phím… (Esc huỷ)", "Press a key combo… (Esc cancels)") : shortcut.label) { toggle() }
-                .frame(minWidth: 170)
+            Button { toggle() } label: {
+                Text(recording ? tr("Nhấn tổ hợp phím…", "Press a key combo…") : shortcut.label)
+                    .lineLimit(1)
+                    .frame(width: 150)
+            }
             Button(tr("Mặc định", "Default")) { HotkeyService.shared.reset(action); shortcut = HotkeyService.shared.shortcut(for: action) }
                 .disabled(shortcut == action.defaultShortcut)
             if let warning { Text(warning).font(.caption).foregroundStyle(.red) }

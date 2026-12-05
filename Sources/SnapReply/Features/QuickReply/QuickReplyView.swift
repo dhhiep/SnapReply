@@ -126,13 +126,14 @@ struct QuickReplyView: View {
     // MARK: Discuss tab
 
     private var discussContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if !vm.chat.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(vm.chat) { turn in bubble(turn).id(turn.id) }
                         }
+                        .padding(.bottom, 14)                    // space below the last message when scrolled to the end
                         .fixedSize(horizontal: false, vertical: true)
                         .background(GeometryReader { g in
                             Color.clear.preference(key: ContentHeightKey.self, value: g.size.height)
