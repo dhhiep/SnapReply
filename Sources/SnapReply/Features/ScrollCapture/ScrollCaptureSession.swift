@@ -54,14 +54,14 @@ final class ScrollCaptureSession: ObservableObject {
                 let event = stitcher.add(img)
                 let height = Int(CGFloat(stitcher.totalHeight) / scale)
                 let newPreview = event == .extended ? stitcher.makePreview() : nil
+                guard let session = self else { break }
                 await MainActor.run {
-                    guard let self else { return }
-                    self.capturedHeightPoints = height
-                    if let newPreview { self.preview = newPreview }
-                    if event == .extended { self.frameCount += 1 }
-                    if event == .lost { self.lostRecently = true }
-                    else if event == .extended || event == .moved { self.lostRecently = false }
-                    if event == .full { self.reachedLimit = true }
+                    session.capturedHeightPoints = height
+                    if let newPreview { session.preview = newPreview }
+                    if event == .extended { session.frameCount += 1 }
+                    if event == .lost { session.lostRecently = true }
+                    else if event == .extended || event == .moved { session.lostRecently = false }
+                    if event == .full { session.reachedLimit = true }
                 }
             }
         }

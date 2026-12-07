@@ -74,12 +74,7 @@ enum CLIRunner {
                 let killer = DispatchWorkItem { if p.isRunning { timedOut = true; p.terminate() } }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
 
-                let group = DispatchGroup()
-                var errData = Data()
-                group.enter()
-                DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-                let outData = out.fileHandleForReading.readDataToEndOfFile()
-                group.wait()
+                let (outData, errData) = Self.drain(out: out, err: err)
                 p.waitUntilExit()
                 killer.cancel()
                 if timedOut { throw LLMError.network(tr("Quá thời gian chờ (\(Int(timeout))s)", "Timed out (\(Int(timeout))s)")) }
@@ -88,5 +83,20 @@ enum CLIRunner {
         } onCancel: {
             if let p = box.process, p.isRunning { p.terminate() }
         }
+    }
+
+    /// Reads stdout and stderr concurrently to EOF. Synchronous on purpose:
+    /// blocking waits are not allowed inside async contexts.
+    private static func drain(out: Pipe, err: Pipe) -> (Data, Data) {
+        let group = DispatchGroup()
+        var errData = Data()
+        group.enter()
+        DispatchQueue.global().async {
+            errData = err.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
+        return (outData, errData)
     }
 }
