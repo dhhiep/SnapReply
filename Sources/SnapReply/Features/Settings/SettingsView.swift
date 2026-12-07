@@ -14,6 +14,9 @@ struct SettingsView: View {
     @AppStorage(ReplyStyle.lengthKey) private var replyLength = ReplyLength.short.rawValue
     @AppStorage(ReplyStyle.toneKey) private var replyTone = ReplyTone.gentle.rawValue
     @AppStorage(ReplyStyle.noteKey) private var replyNote = ""
+    @AppStorage(TranscriptionEngineID.key) private var sttEngine = TranscriptionEngineID.openai.rawValue
+    @AppStorage(MeetingsController.translateModelKey) private var meetingTranslateModel = MeetingsController.defaultTranslateModel
+    @AppStorage(TranscriptionEngineID.modelKey) private var sttModel = TranscriptionEngineID.defaultModel
 
     @State private var usage: [ProviderID: UsageTotals] = [:]
     @State private var scoutFolders = AppSettings.scoutFolders
@@ -29,12 +32,13 @@ struct SettingsView: View {
             captureSection
             contentLanguageSection
             replyStyleSection
+            meetingSection
             scoutSection
             usageSection
             generalSection
         }
         .formStyle(.grouped)
-        .frame(width: 580, height: 1000)
+        .frame(width: 580, height: 1120)
         .onAppear {
             refreshUsage()
             hasKey = APIKeyStore.readKey() != nil
@@ -43,6 +47,33 @@ struct SettingsView: View {
     }
 
     // MARK: Sections
+
+    private var meetingSection: some View {
+        Section(tr("Ghi âm & dịch (âm thanh hệ thống)", "Audio sessions (system audio)")) {
+            Picker(tr("Nhận dạng giọng nói", "Speech recognition"), selection: $sttEngine) {
+                ForEach(TranscriptionEngineID.allCases, id: \.rawValue) { e in
+                    Text(e.title).tag(e.rawValue)
+                        .disabled(e == .apple && !TranscriptionEngineID.appleAvailable)
+                }
+            }
+            if sttEngine != TranscriptionEngineID.apple.rawValue {
+                TextField(tr("Model nhận dạng OpenAI", "OpenAI transcription model"), text: $sttModel)
+                    .textFieldStyle(.roundedBorder)
+                Text(tr("Âm thanh được cắt theo quãng nghỉ và gửi lên OpenAI (gpt-4o-transcribe hoặc gpt-4o-mini-transcribe). Có tính phí theo phút.",
+                        "Audio is cut at pauses and sent to OpenAI (gpt-4o-transcribe or gpt-4o-mini-transcribe). Billed per minute."))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(tr("Chạy trên máy, không gửi âm thanh đi. Phải chọn ngôn ngữ nói cụ thể cho từng phiên; lần đầu mỗi ngôn ngữ sẽ tải model.",
+                        "Runs on this Mac; audio never leaves it. Pick a fixed spoken language per session; each language downloads a model once."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            TextField(tr("Model dịch (nhanh: gpt-4.1-mini hoặc gpt-4.1-nano)", "Translation model (fast: gpt-4.1-mini or gpt-4.1-nano)"), text: $meetingTranslateModel)
+                .textFieldStyle(.roundedBorder)
+            Text(tr("Bản dịch dùng ngôn ngữ giải thích ở mục Content languages; dịch streaming ngay cả khi người ta còn đang nói.",
+                    "Translation uses the explain language from Content languages and streams even while people are still speaking."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
 
     private var apiSection: some View {
         Section("OpenAI API key") {

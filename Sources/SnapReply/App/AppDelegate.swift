@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hud = ScrollCaptureHUDController()
     private let threadPicker = ThreadPickerController()
     private let threadsWindow = ThreadsWindowController()
+    private let meetingsWindow = MeetingsWindowController()
     private let onboarding = OnboardingWindowController()
     private var settingsWindow: NSWindow?
     private var busy = false                       // a capture flow is in progress
@@ -104,6 +105,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         threads.target = self
         menu.addItem(threads)
 
+        let sessions = NSMenuItem(title: tr("Phiên ghi âm & dịch…", "Audio sessions…"), action: #selector(openMeetingsWindow), keyEquivalent: "")
+        sessions.target = self
+        menu.addItem(sessions)
+
         // A fresh submenu every time: an NSMenu can belong to only one item.
         recentMenu = NSMenu()
         let recentItem = NSMenuItem(title: tr("Gần đây", "Recent"), action: nil, keyEquivalent: "")
@@ -157,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.startThreadFlow() }
     }
     @objc private func openThreadsWindow() { threadsWindow.show() }
+    @objc private func openMeetingsWindow() { meetingsWindow.show() }
     @objc private func showOnboarding() { onboarding.show() }
     @objc private func scrollCaptureFromMenu() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.startScrollCapture() }

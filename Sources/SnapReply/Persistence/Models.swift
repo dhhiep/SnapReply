@@ -67,3 +67,47 @@ final class ChatMessage {
 
     var kind: MessageKind { MessageKind(rawValue: kindRaw) ?? .capture }
 }
+
+
+// MARK: Live transcription sessions (system audio -> transcript -> translation)
+
+@Model
+final class TranscriptSession {
+    @Attribute(.unique) var id: UUID
+    var title: String
+    var createdAt: Date
+    var updatedAt: Date
+    var sourceLanguage: String = "auto"   // OutputLanguage code, or "auto" (OpenAI engine only)
+    var totalSeconds: Double = 0          // audio recorded so far; the next recording continues from here
+    var summary: String = ""
+    var summaryVia: String = ""
+    @Relationship(deleteRule: .cascade, inverse: \TranscriptSegment.session) var segments: [TranscriptSegment] = []
+
+    init(title: String) {
+        self.id = UUID()
+        self.title = title
+        self.createdAt = Date()
+        self.updatedAt = Date()
+    }
+
+    var sortedSegments: [TranscriptSegment] { segments.sorted { $0.startOffset < $1.startOffset } }
+}
+
+@Model
+final class TranscriptSegment {
+    @Attribute(.unique) var id: UUID
+    var session: TranscriptSession?
+    var startOffset: Double               // seconds from the start of the session
+    var endOffset: Double
+    var original: String
+    var translation: String = ""
+    var translationLanguage: String = ""  // OutputLanguage code the translation is in
+    var translateFailed: Bool = false
+
+    init(start: Double, end: Double, original: String) {
+        self.id = UUID()
+        self.startOffset = start
+        self.endOffset = end
+        self.original = original
+    }
+}

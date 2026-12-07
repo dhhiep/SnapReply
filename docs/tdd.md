@@ -820,3 +820,29 @@ Previously fixed: explanation in Vietnamese, replies in English. Now **two indep
 **Verified for real** (Claude Code haiku, Japanese message, idea typed in Vietnamese): Explain=JA/Reply=EN → "Sure, I'll send the estimate on Tuesday." + small line "はい、見積もりは火曜日にお送りします。"; Explain=VI/Reply=JA → "承知しました。来週の火曜日にお送りします。" + small line in Vietnamese; chat in Japanese; `/polish` notes in Japanese. The first time the small line mixed Vietnamese + Japanese, so the prompt was tightened ("only in the explain language"). 65 tests (8 added: list/lookup/defaults, read prompt by language, reply-drafting prompt for both languages + the same-language case + politeness hints, the remaining prompts follow the settings, real Japanese OCR).
 
 **Notes / limitations:** messages that **already exist** in a thread keep their old language (only new content follows the new settings); the JSON field names `back_translation_vi`/`text_en` are old internal names and no longer mean Vietnamese/English; the OpenAI streaming Gist flow has not been run for real with Japanese (only the prompt was checked), while Claude/Codex have been run for real.
+
+## 23. Audio sessions (system-audio transcription + translation)
+
+**Flow.** `SystemAudioCapture` (ScreenCaptureKit audio-only stream, mono 16 kHz Float32, own process excluded; needs only Screen Recording) → `TranscriptionEngine` → `TranscriptSegment` rows → per-segment translation → optional summary / export. Code: `Features/Meetings/`.
+
+**Engines** (Settings → Audio sessions, `sttEngine`):
+- OpenAI Realtime (default, live): GA WebSocket `wss://api.openai.com/v1/realtime?intent=transcription` (no `OpenAI-Beta` header: the beta shape is rejected with `beta_api_shape_disabled`), `session.update` with `type: transcription`, PCM16 24 kHz (resampled from 16 kHz), server VAD (350 ms silence, threshold 0.5: a value like 0.45 is refused for its float expansion). Measured: `gpt-4o-transcribe` returns text only after an item is committed (deltas arrive in one burst ~0.5 s later), so while someone keeps talking the client commits itself: after ≥1.3 s at a quiet dip between words, or at 3.2 s. Item spans come from the audio position at `committed`; leftover slivers (<0.5 s, <14 chars) are dropped because the model invents words for them. Verified live with synthesized speech through `OpenAIRealtimeEngine`: about 1.2 s from audio to text.
+- OpenAI in chunks (slower fallback): `AudioChunker` (energy based, 100 ms frames; cut after 0.4 s of silence once the chunk is ≥ 1.5 s, force-cut at 8 s, silence before speech dropped) → WAV → `POST /v1/audio/transcriptions` (`gpt-4o-transcribe` default, `sttOpenAIModel`), strictly in order, last 200 chars sent as `prompt` for continuity, same transient retries as chat. `language` hint = session source language, omitted for Auto.
+- Apple (fastest): `SpeechAnalyzer` + `SpeechTranscriber` (macOS 26 only, `#available`), `reportingOptions: [.volatileResults, .fastResults]`; model downloaded on first use of a language; requires a fixed source language. Measured with synthesized speech: without `.fastResults` results arrive in bursts every 4-5 s; with it the first word shows at ~1.1 s and the live line updates about every second, and a sentence is finalized ~1 s after a pause. Long speech without pauses stays one live line until the speaker pauses.
+
+**Data.** `TranscriptSession` (title, sourceLanguage, totalSeconds, summary) and `TranscriptSegment` (startOffset/endOffset seconds from session start, original, translation, translationLanguage, translateFailed) in the same SwiftData store; deleting a session cascades. Resuming continues offsets from `totalSeconds`. Audio is never written to disk.
+
+**Translation.** Streamed (`OpenAIClient.streamText`, model `meetingTranslateModel`, default gpt-4.1-mini) into the *explain* language with the 2 previous original lines as context. The sentence being spoken is translated live too (restarted with the newest text when more words arrive); when it is finalized the live translation is reused if the text matches. Failures keep the original and show a retry link; `translateMissing` re-translates empty or wrong-language lines (e.g. after changing the explain language).
+
+**Summary.** `LLMRouter.chat` with the currently selected provider over the (translated) transcript, newest lines kept above 24 000 chars. Sections: Summary / Key points / Action items / Open questions.
+
+**Export.** `MeetingExporter` Markdown: header (date, duration, source language), summary, then `[m:ss]` lines as original, translation or both.
+
+**Load handling (fast speech).** Partials are coalesced to ~8 UI updates/s and only the newest text is translated live; segment translations go through a queue of at most 3 parallel streams; in-flight translation text lives in `MeetingsController.streaming` and is written to SwiftData once per segment (not per token); `streamText` retries 429/5xx like the other OpenAI calls; the live translation is reused for a finalized sentence only when its stream finished for the same text. Apple engine state is lock-protected against `feed`/`finish` races. A stress run (37 s of speech at ~260 wpm through the Apple engine) lost no sentence at the engine level.
+
+**Pin.** `AlwaysOnTopButton` (toolbar of the Sessions and Threads windows) sets `NSWindow.level = .floating` plus `canJoinAllSpaces/fullScreenAuxiliary`, remembered per window.
+
+**Clear.** `MeetingsController.clear` deletes all segments, summary and the clock of a session (not while recording).
+
+**Not verified end to end:** live capture from a real call/video, Apple engine, OpenAI transcription against the real API (only request building, parsing, chunking, export and summary budgeting are unit-tested).
+

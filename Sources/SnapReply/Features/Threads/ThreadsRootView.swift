@@ -81,6 +81,7 @@ struct ThreadsRootView: View {
         }
         .toolbar {
             ToolbarItemGroup {
+                AlwaysOnTopButton(key: "pin.threadsWindow")
                 Button {
                     let t = ThreadStore.shared.createThread()
                     controller.selectedThreadID = t.id

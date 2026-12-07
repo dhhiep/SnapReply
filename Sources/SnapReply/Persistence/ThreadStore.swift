@@ -21,7 +21,7 @@ final class ThreadStore {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("SnapReply", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        let schema = Schema([ChatThread.self, ChatMessage.self])
+        let schema = Schema([ChatThread.self, ChatMessage.self, TranscriptSession.self, TranscriptSegment.self])
         let container: ModelContainer
         do {
             container = try ModelContainer(for: schema, configurations: ModelConfiguration(url: base.appendingPathComponent("threads.store")))

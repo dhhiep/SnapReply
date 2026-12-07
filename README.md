@@ -13,7 +13,7 @@ Capture any region of the screen, get the **gist** of the message, type what you
 - Type your own idea in any language. Vision OCR reads Japanese, Korean, Chinese, European languages, Thai and Arabic as well as English and Vietnamese.
 
 **Quick Reply** (`⌥⇧R`)
-- Drag over a message → the gist appears right away (streamed), with short notes on idioms and tone. Switch to a full translation in Settings.
+- Drag over a message → the gist appears right away (streamed), with short notes on idioms and tone. Switch between the gist and a full translation with the toggle in the panel header (each result is kept, so switching back is instant; your choice becomes the default).
 - **Discuss** tab: chat about the capture, add background or corrections, then re-read it with that context.
 - **Reply** tab: type your idea → reply options with a translation back into your language, option 1 auto-copied (`⌘1`–`⌘3` to copy another).
 - Rewrite any option (shorter, more polite, more casual, simpler, or your own instruction), or `/polish <text>` to fix your own writing.
@@ -27,6 +27,11 @@ Capture any region of the screen, get the **gist** of the message, type what you
 - Plain chat with the AI about the thread, plus slash commands: `/draft <idea>`, `/polish <text>`, `/scout <question about code>`.
 - Summaries (key points, to-dos, questions waiting for your reply), Markdown export, full-text search, pinned messages that always stay in the AI context, "sent" marking, AI-generated thread titles.
 - **/scout**: attach code folders to a thread and ask questions; the AI reads the code **read-only** and answers with `path:line` evidence.
+
+**Audio sessions** (menu bar → *Audio sessions…*)
+- Create a session (e.g. "1:1 with my lead"), press **Start**, then play a video or join a call: SnapReply captures what the Mac plays (not your microphone, not its own sound), transcribes it live and translates each line into your *explain* language, side by side with the original and with timestamps.
+- Speech recognition: OpenAI Realtime (live words while people speak, auto-detects the language), OpenAI in chunks, or Apple on-device (macOS 26, fixed spoken language, audio stays on the Mac). Choose in Settings.
+- **Summarize** the conversation (summary, key points, action items, open questions), **Resume** a session later, and **export** to Markdown as original only, translation only, or both, all with timestamps.
 
 **AI providers** (pick per conversation, remembered)
 - OpenAI API (fast; used for the streamed gist)
@@ -60,6 +65,7 @@ First launch: the welcome guide walks you through it (you can reopen it from the
 
 ## Privacy and security
 
+- Audio sessions send short speech chunks to OpenAI for transcription (unless the Apple on-device engine is selected) and the text to OpenAI for translation. Audio is never stored on disk; only the text is kept.
 - Captures are sent to the provider you choose. Turn off **Send the screenshot to the AI to read** in Settings to send only text recognised on-device by Apple Vision.
 - The OpenAI API key is stored in the app's own preferences on your Mac, **unencrypted** (a deliberate choice to avoid Keychain prompts after rebuilds). Don't share that preferences file.
 - Threads live in `~/Library/Application Support/SnapReply/` (SwiftData store + screenshots). Screenshots are deleted after a configurable number of days; text is kept.
