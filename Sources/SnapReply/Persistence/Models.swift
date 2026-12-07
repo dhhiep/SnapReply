@@ -81,6 +81,7 @@ final class TranscriptSession {
     var totalSeconds: Double = 0          // audio recorded so far; the next recording continues from here
     var summary: String = ""
     var summaryVia: String = ""
+    var targetLanguage: String = ""       // translate-to language code; "" = follow the explain language from Settings
     @Relationship(deleteRule: .cascade, inverse: \TranscriptSegment.session) var segments: [TranscriptSegment] = []
 
     init(title: String) {
@@ -91,6 +92,11 @@ final class TranscriptSession {
     }
 
     var sortedSegments: [TranscriptSegment] { segments.sorted { $0.startOffset < $1.startOffset } }
+
+    /// Language translations are written in.
+    var target: OutputLanguage {
+        targetLanguage.isEmpty ? OutputLanguage.explain : OutputLanguage.named(targetLanguage, fallback: OutputLanguage.explain)
+    }
 }
 
 @Model

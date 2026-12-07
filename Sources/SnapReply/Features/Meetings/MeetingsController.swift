@@ -88,6 +88,19 @@ final class MeetingsController: ObservableObject {
         store.save()
     }
 
+    /// Changes the translate-to language and re-translates what is already in the session.
+    func setTargetLanguage(_ code: String, for session: TranscriptSession) {
+        guard code != session.target.code else { return }
+        session.targetLanguage = code
+        store.save()
+        if recordingID == session.id {
+            liveTask?.cancel()
+            liveTranslation = ""
+            liveSource = ""
+        }
+        translateMissing(in: session)
+    }
+
     func setSourceLanguage(_ code: String, for session: TranscriptSession) {
         session.sourceLanguage = code
         UserDefaults.standard.set(code, forKey: Self.sourceLanguageKey)
@@ -239,7 +252,7 @@ final class MeetingsController: ObservableObject {
         guard text != liveSource else { return }
         guard liveTask == nil else { livePending = text; return }
         liveSource = text
-        let target = OutputLanguage.explain
+        let target = session(withID: sessionID)?.target ?? OutputLanguage.explain
         let previous = recentOriginals(sessionID: sessionID, before: .infinity)
         liveTask = Task {
             do {
@@ -284,7 +297,7 @@ final class MeetingsController: ObservableObject {
         // Reuse the live translation only if its stream finished for exactly this sentence; otherwise translate afresh.
         if liveTask == nil, !liveTranslation.isEmpty, Self.normalized(liveSource) == Self.normalized(seg.text) {
             m.translation = liveTranslation
-            m.translationLanguage = OutputLanguage.explain.code
+            m.translationLanguage = session.target.code
             store.save()
         } else {
             translate(m)
@@ -321,7 +334,7 @@ final class MeetingsController: ObservableObject {
         let id = segment.id
         defer { translating.remove(id); streaming.removeValue(forKey: id) }
         guard segment.modelContext != nil, let session = segment.session else { return }
-        let target = OutputLanguage.explain
+        let target = session.target
         let start = segment.startOffset
         let previous = Array(session.sortedSegments.filter { $0.startOffset < start }.suffix(2).map(\.original))
         let text = segment.original
@@ -348,7 +361,7 @@ final class MeetingsController: ObservableObject {
 
     /// Translates every segment that has no translation in the current explain language (failed ones, or after a language change).
     func translateMissing(in session: TranscriptSession, retranslateAll: Bool = false) {
-        let target = OutputLanguage.explain.code
+        let target = session.target.code
         for s in session.sortedSegments where retranslateAll || s.translation.isEmpty || s.translationLanguage != target {
             translate(s)
         }
@@ -364,7 +377,7 @@ final class MeetingsController: ObservableObject {
             return
         }
         let sel = ProviderSelection.current
-        let target = OutputLanguage.explain
+        let target = session.target
         let transcript = MeetingPrompts.transcriptForSummary(session)
         summaryState[sid] = .loading
         Task {

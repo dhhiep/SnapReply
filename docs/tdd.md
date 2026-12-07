@@ -840,6 +840,8 @@ Previously fixed: explanation in Vietnamese, replies in English. Now **two indep
 
 **Load handling (fast speech).** Partials are coalesced to ~8 UI updates/s and only the newest text is translated live; segment translations go through a queue of at most 3 parallel streams; in-flight translation text lives in `MeetingsController.streaming` and is written to SwiftData once per segment (not per token); `streamText` retries 429/5xx like the other OpenAI calls; the live translation is reused for a finalized sentence only when its stream finished for the same text. Apple engine state is lock-protected against `feed`/`finish` races. A stress run (37 s of speech at ~260 wpm through the Apple engine) lost no sentence at the engine level.
 
+**Session header.** Two dropdowns (spoken language → translate-to, no labels), a view-mode dropdown (Both / Original / Translation) and a display popover (font size 11–48, text colour auto/white/yellow/cyan); the last three are global (`meetingViewMode`, `meetingFontSize`, `meetingTextColor`). The translate-to language is per session (`TranscriptSession.targetLanguage`, empty = follow the explain language in Settings); changing it re-translates lines not yet in that language.
+
 **Pin.** `AlwaysOnTopButton` (toolbar of the Sessions and Threads windows) sets `NSWindow.level = .floating` plus `canJoinAllSpaces/fullScreenAuxiliary`, remembered per window.
 
 **Clear.** `MeetingsController.clear` deletes all segments, summary and the clock of a session (not while recording).

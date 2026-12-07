@@ -5,13 +5,19 @@ struct MeetingDetailView: View {
     let session: TranscriptSession
     @ObservedObject private var controller = MeetingsController.shared
     @AppStorage(AppSettings.languageKey) private var language = AppLanguage.vi.rawValue
-    @AppStorage(OutputLanguage.explainKey) private var explainCode = OutputLanguage.vietnamese.code
-    @State private var showTranslation = true
+    @AppStorage(OutputLanguage.explainKey) private var explainCode = OutputLanguage.vietnamese.code   // re-render when Settings changes
+    @AppStorage(MeetingViewMode.key) private var viewModeRaw = MeetingViewMode.both.rawValue
+    @AppStorage(MeetingFont.key) private var fontSize = MeetingFont.defaultSize
+    @AppStorage(MeetingTextColor.key) private var colorRaw = MeetingTextColor.auto.rawValue
+    @State private var showAppearance = false
     @State private var confirmClear = false
 
     private var recordingHere: Bool { controller.recordingID == session.id }
     private var busyElsewhere: Bool { controller.phase != .idle && !recordingHere }
-    private var target: OutputLanguage { OutputLanguage.named(explainCode, fallback: .vietnamese) }
+    private var viewMode: MeetingViewMode { MeetingViewMode(rawValue: viewModeRaw) ?? .both }
+    private var textColor: Color { (MeetingTextColor(rawValue: colorRaw) ?? .auto).color }
+    private var style: TranscriptStyle { TranscriptStyle(size: CGFloat(fontSize), color: textColor,
+                        translationColor: colorRaw == MeetingTextColor.auto.rawValue ? .accentColor : textColor, mode: viewMode) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,17 +48,31 @@ struct MeetingDetailView: View {
                 recordButton
             }
             HStack(spacing: 10) {
-                Picker(tr("Ngôn ngữ nói", "Spoken language"), selection: Binding(
+                Picker("", selection: Binding(
                     get: { session.sourceLanguage },
                     set: { controller.setSourceLanguage($0, for: session) })) {
                     Text(tr("Tự nhận diện", "Auto-detect")).tag("auto")
                     ForEach(OutputLanguage.all) { Text($0.display).tag($0.code) }
                 }
-                .fixedSize().disabled(controller.phase != .idle)
+                .labelsHidden().fixedSize().disabled(controller.phase != .idle)
+                .help(tr("Ngôn ngữ đang được nói", "Spoken language"))
                 Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                Text(tr("Dịch sang ", "Translate to ") + target.display).foregroundStyle(.secondary)
+                Picker("", selection: Binding(
+                    get: { session.target.code },
+                    set: { controller.setTargetLanguage($0, for: session) })) {
+                    ForEach(OutputLanguage.all) { Text($0.display).tag($0.code) }
+                }
+                .labelsHidden().fixedSize()
+                .help(tr("Dịch sang (mặc định theo Cài đặt)", "Translate to (defaults to Settings)"))
                 Spacer()
-                Toggle(tr("Hiện bản dịch", "Show translation"), isOn: $showTranslation).toggleStyle(.checkbox)
+                Picker("", selection: $viewModeRaw) {
+                    ForEach(MeetingViewMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+                }
+                .labelsHidden().fixedSize()
+                .help(tr("Hiện bản gốc, bản dịch hoặc cả hai", "Show original, translation or both"))
+                Button { showAppearance.toggle() } label: { Image(systemName: "textformat.size") }
+                    .buttonStyle(.borderless).help(tr("Cỡ chữ và màu", "Font size and colour"))
+                    .popover(isPresented: $showAppearance, arrowEdge: .bottom) { MeetingAppearancePopover() }
                 if recordingHere || controller.phase == .starting {
                     Label(MeetingExporter.clock(controller.elapsed), systemImage: "record.circle")
                         .foregroundStyle(.red).monospacedDigit()
@@ -138,17 +158,20 @@ struct MeetingDetailView: View {
                             .foregroundStyle(.secondary).padding(.top, 20)
                     }
                     ForEach(session.sortedSegments) { seg in
-                        SegmentRow(segment: seg, showTranslation: showTranslation).id(seg.id)
+                        SegmentRow(segment: seg, style: style).id(seg.id)
                     }
                     if recordingHere, let live = controller.livePartials.values.first(where: { !$0.isEmpty }) {
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: "waveform").foregroundStyle(.red).frame(width: 48, alignment: .trailing)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(live).foregroundStyle(.secondary).italic()
-                                if showTranslation, !controller.liveTranslation.isEmpty {
-                                    Text(controller.liveTranslation).foregroundStyle(Color.accentColor.opacity(0.7)).italic()
+                                if style.mode.showsSource || controller.liveTranslation.isEmpty {
+                                    Text(live).foregroundStyle(style.color.opacity(0.6)).italic()
+                                }
+                                if style.mode.showsTranslation, !controller.liveTranslation.isEmpty {
+                                    Text(controller.liveTranslation).fontWeight(.semibold).foregroundStyle(style.translationColor.opacity(0.75)).italic()
                                 }
                             }
+                            .font(.system(size: style.size))
                         }
                     }
                     Color.clear.frame(height: 1).id("end")
@@ -188,30 +211,45 @@ struct MeetingDetailView: View {
     }
 }
 
+/// Look of the transcript: font size, text colour and what is shown per line.
+struct TranscriptStyle {
+    var size: CGFloat
+    var color: Color
+    var translationColor: Color      // blue by default so it stands out from the source line; follows the chosen colour otherwise
+    var mode: MeetingViewMode
+}
+
 private struct SegmentRow: View {
     let segment: TranscriptSegment
-    let showTranslation: Bool
+    let style: TranscriptStyle
     @ObservedObject private var controller = MeetingsController.shared
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Text(MeetingExporter.clock(segment.startOffset))
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 48, alignment: .trailing)
+                .font(.system(size: max(10, style.size * 0.75)).monospacedDigit()).foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .trailing)
             VStack(alignment: .leading, spacing: 3) {
-                Text(segment.original).textSelection(.enabled)
-                if showTranslation {
-                    if let live = controller.streaming[segment.id], !live.isEmpty {
-                        Text(live).foregroundStyle(Color.accentColor.opacity(0.7))
-                    } else if controller.translating.contains(segment.id) {
-                        ProgressView().controlSize(.mini)
-                    } else if segment.translateFailed {
-                        Button(tr("Dịch lỗi — thử lại", "Translation failed — retry")) { controller.translate(segment) }
-                            .buttonStyle(.link).font(.caption)
-                    } else if !segment.translation.isEmpty {
-                        Text(segment.translation).foregroundStyle(Color.accentColor).textSelection(.enabled)
-                    }
+                if style.mode.showsSource {
+                    Text(segment.original).foregroundStyle(style.color).textSelection(.enabled)
                 }
+                if style.mode.showsTranslation { translationView }
             }
+            .font(.system(size: style.size))
+        }
+    }
+
+    @ViewBuilder private var translationView: some View {
+        if let live = controller.streaming[segment.id], !live.isEmpty {
+            Text(live).fontWeight(style.mode == .both ? .semibold : .regular).foregroundStyle(style.translationColor.opacity(0.8))
+        } else if controller.translating.contains(segment.id) {
+            ProgressView().controlSize(.mini)
+        } else if segment.translateFailed {
+            Button(tr("Dịch lỗi — thử lại", "Translation failed — retry")) { controller.translate(segment) }
+                .buttonStyle(.link).font(.caption)
+        } else if !segment.translation.isEmpty {
+            Text(segment.translation).fontWeight(style.mode == .both ? .semibold : .regular)
+                .foregroundStyle(style.translationColor).textSelection(.enabled)
         }
     }
 }
