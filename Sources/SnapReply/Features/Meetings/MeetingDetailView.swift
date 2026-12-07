@@ -12,6 +12,9 @@ struct MeetingDetailView: View {
     @AppStorage(MeetingTextColor.key) private var colorRaw = MeetingTextColor.auto.rawValue
     @State private var showAppearance = false
     @State private var showSummary = false
+    @State private var scrollPosition = ScrollPosition(edge: .bottom)
+    @State private var followTail = true            // false once the user scrolls away from the bottom
+    @State private var lastAutoScroll = Date.distantPast
     @State private var downloadConfig: TranslationSession.Configuration?
     @AppStorage(SpeechOutput.enabledKey) private var speakOn = false
     @State private var confirmClear = false
@@ -81,8 +84,7 @@ struct MeetingDetailView: View {
                     .buttonStyle(.borderless).help(tr("Tuỳ chọn hiển thị, giọng đọc và dịch", "Display, speech and translation options"))
                     .popover(isPresented: $showAppearance, arrowEdge: .bottom) { MeetingAppearancePopover(session: session, onDownload: requestLanguagePack) }
                 if recordingHere || controller.phase == .starting {
-                    Label(MeetingExporter.clock(controller.elapsed), systemImage: "record.circle")
-                        .foregroundStyle(.red).monospacedDigit()
+                    ElapsedLabel()
                 } else {
                     Text(MeetingExporter.clock(session.totalSeconds)).foregroundStyle(.secondary).monospacedDigit()
                 }
@@ -144,20 +146,21 @@ struct MeetingDetailView: View {
         .help(tr("Đọc to bản dịch khi đang ghi (giọng hệ thống, nên dùng tai nghe)", "Read the translation aloud while recording (system voice, headphones recommended)"))
     }
 
-    /// Opens the summary popup; generates one first if the session has none yet.
+    /// Opens the summary popup. With "auto summary" on (default, switch in the popup) it also generates a summary when the
+    /// session has none or the screen scope changed since the stored one was made.
     private var summaryButton: some View {
         Button {
             showSummary = true
-            // no summary yet, or the screen scope changed since it was made: build the one for what is on screen now
+            let autoOn = UserDefaults.standard.object(forKey: MeetingsController.autoSummaryKey) as? Bool ?? true
             let scope = controller.viewFrom[session.id]?.timeIntervalSince1970 ?? 0
             let stale = session.summary.isEmpty || abs(scope - session.summaryFromAt) > 0.001
-            if stale, controller.summaryState[session.id] != .loading { controller.summarize(session) }
+            if autoOn, stale, controller.summaryState[session.id] != .loading { controller.summarize(session) }
         } label: {
             if controller.summaryState[session.id] == .loading { ProgressView().controlSize(.small) }
             else { Label(tr("Tóm tắt", "Summary"), systemImage: "text.alignleft") }
         }
         .disabled(session.segments.isEmpty && session.summary.isEmpty)
-        .help(tr("Mở bản tóm tắt (tạo mới nếu chưa có)", "Open the summary (generated if there is none yet)"))
+        .help(tr("Mở tóm tắt (tự tạo nếu bật \"Tự động tóm tắt\" trong cửa sổ đó)", "Open the summary (generated automatically if \"Auto summary\" is on in that window)"))
     }
 
     private var exportMenu: some View {
@@ -197,69 +200,105 @@ struct MeetingDetailView: View {
 
     // MARK: Transcript
 
+    /// While recording, keeps the newest line in view unless the user scrolled up to read. Uses the scroll position's
+    /// bottom edge (cheap) instead of scrollTo(id), and at most ~3 times a second for the fast live updates.
+    private func followTailIfNeeded(force: Bool = false) {
+        guard recordingHere, followTail else { return }
+        if !force, Date().timeIntervalSince(lastAutoScroll) < 0.3 { return }
+        lastAutoScroll = Date()
+        scrollPosition.scrollTo(edge: .bottom)
+    }
+
     private var transcript: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    Color.clear.frame(height: 0).id("top")
-                    if controller.viewFrom[session.id] != nil, controller.visibleSegments(session).isEmpty {
-                        Text(tr("Màn hình đã được xoá. Hội thoại đầy đủ vẫn được lưu; bấm \"Toàn bộ\" để xem lại.",
-                                "Screen cleared. The full conversation is still saved; press \"Full\" to see it again."))
-                            .foregroundStyle(.secondary).padding(.top, 8)
-                    }
-                    if session.segments.isEmpty {
-                        Text(recordingHere
-                             ? tr("Đang nghe… bản ghi sẽ hiện sau vài giây khi có người nói.", "Listening… text appears a few seconds after someone speaks.")
-                             : tr("Bấm Bắt đầu rồi phát video hoặc vào cuộc họp. Âm thanh của chính SnapReply không bị ghi.",
-                                  "Press Start, then play a video or join the call. SnapReply's own sound is not captured."))
-                            .foregroundStyle(.secondary).padding(.top, 20)
-                    }
-                    ForEach(controller.visibleSegments(session)) { seg in
-                        SegmentRow(segment: seg, style: style).id(seg.id)
-                    }
-                    if recordingHere, let live = controller.livePartials.values.first(where: { !$0.isEmpty }) {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "waveform").foregroundStyle(.red).frame(width: 48, alignment: .trailing)
-                            VStack(alignment: .leading, spacing: 3) {
-                                if style.mode.showsSource || controller.liveTranslation.isEmpty {
-                                    Text(live).foregroundStyle(style.color.opacity(0.6)).italic()
-                                }
-                                if style.mode.showsTranslation, !controller.liveTranslation.isEmpty {
-                                    Text(controller.liveTranslation).fontWeight(.semibold).foregroundStyle(style.translationColor.opacity(0.75)).italic()
-                                }
-                            }
-                            .font(.system(size: style.size))
-                        }
-                    }
-                    Color.clear.frame(height: 64).id("end")      // breathing room under the last line
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if controller.viewFrom[session.id] != nil, controller.visibleSegments(session).isEmpty {
+                    Text(tr("Màn hình đã được xoá. Hội thoại đầy đủ vẫn được lưu; bấm \"Toàn bộ\" để xem lại.",
+                            "Screen cleared. The full conversation is still saved; press \"Full\" to see it again."))
+                        .foregroundStyle(.secondary).padding(.top, 8)
                 }
-                .padding(16)
+                if session.segments.isEmpty {
+                    Text(recordingHere
+                         ? tr("Đang nghe… bản ghi sẽ hiện sau vài giây khi có người nói.", "Listening… text appears a few seconds after someone speaks.")
+                         : tr("Bấm Bắt đầu rồi phát video hoặc vào cuộc họp. Âm thanh của chính SnapReply không bị ghi.",
+                              "Press Start, then play a video or join the call. SnapReply's own sound is not captured."))
+                        .foregroundStyle(.secondary).padding(.top, 20)
+                }
+                ForEach(controller.visibleSegments(session)) { seg in
+                    SegmentRow(segment: seg, style: style, state: controller.rowState(seg.id)).equatable().id(seg.id)
+                }
+                if recordingHere { LiveLineView(style: style, onGrow: { followTailIfNeeded() }) }
+                Color.clear.frame(height: 64)      // breathing room under the last line
             }
-            .onChange(of: controller.liveTranslation) { _, _ in
-                if recordingHere { proxy.scrollTo("end", anchor: .bottom) }
-            }
-            .onChange(of: controller.livePartials) { _, _ in
-                if recordingHere { proxy.scrollTo("end", anchor: .bottom) }
-            }
-            .onChange(of: session.segments.count) { _, _ in
-                if recordingHere { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
-            }
+            .padding(16)
+        }
+        .scrollPosition($scrollPosition)
+        // Following stops when the user scrolls away from the bottom and resumes when they scroll back to it.
+        // Only user/animated scrolling changes this, so content growing under the view does not switch following off.
+        .onScrollPhaseChange { _, newPhase, context in
+            guard newPhase == .idle else { return }
+            let g = context.geometry
+            followTail = g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 60
+        }
+        .onChange(of: session.segments.count) { _, _ in followTailIfNeeded(force: true) }
+        .onChange(of: recordingHere) { _, now in
+            if now { followTail = true; followTailIfNeeded(force: true) }
         }
     }
 }
 
 /// Look of the transcript: font size, text colour and what is shown per line.
-struct TranscriptStyle {
+struct TranscriptStyle: Equatable {
     var size: CGFloat
     var color: Color
     var translationColor: Color      // blue by default so it stands out from the source line; follows the chosen colour otherwise
     var mode: MeetingViewMode
 }
 
-private struct SegmentRow: View {
+/// Shows the sentence being spoken and its live translation; the only transcript view that redraws on every partial result.
+private struct LiveLineView: View {
+    let style: TranscriptStyle
+    let onGrow: () -> Void
+    @ObservedObject private var live = MeetingsController.shared.live
+
+    var body: some View {
+        if let text = live.partials.values.first(where: { !$0.isEmpty }) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "waveform").foregroundStyle(.red).frame(width: 48, alignment: .trailing)
+                VStack(alignment: .leading, spacing: 3) {
+                    if style.mode.showsSource || live.translation.isEmpty {
+                        Text(text).foregroundStyle(style.color.opacity(0.6)).italic()
+                    }
+                    if style.mode.showsTranslation, !live.translation.isEmpty {
+                        Text(live.translation).fontWeight(.semibold).foregroundStyle(style.translationColor.opacity(0.75)).italic()
+                    }
+                }
+                .font(.system(size: style.size))
+            }
+            .onChange(of: text) { _, _ in onGrow() }
+            .onChange(of: live.translation) { _, _ in onGrow() }
+        }
+    }
+}
+
+/// Recording clock; separate so the ticking timer does not redraw the whole window.
+private struct ElapsedLabel: View {
+    @ObservedObject private var live = MeetingsController.shared.live
+
+    var body: some View {
+        Label(MeetingExporter.clock(live.elapsed), systemImage: "record.circle")
+            .foregroundStyle(.red).monospacedDigit()
+    }
+}
+
+private struct SegmentRow: View, Equatable {
     let segment: TranscriptSegment
     let style: TranscriptStyle
-    @ObservedObject private var controller = MeetingsController.shared
+    let state: RowState                 // observed on its own: only this row redraws while its translation streams
+    private let controller = MeetingsController.shared
+
+    /// The parent redraws often; a row only needs to when its look changes (its own data is observed separately).
+    static func == (l: SegmentRow, r: SegmentRow) -> Bool { l.segment.id == r.segment.id && l.style == r.style }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -277,9 +316,9 @@ private struct SegmentRow: View {
     }
 
     @ViewBuilder private var translationView: some View {
-        if let live = controller.streaming[segment.id], !live.isEmpty {
-            Text(live).fontWeight(style.mode == .both ? .semibold : .regular).foregroundStyle(style.translationColor.opacity(0.8))
-        } else if controller.translating.contains(segment.id) {
+        if !state.streaming.isEmpty {
+            Text(state.streaming).fontWeight(style.mode == .both ? .semibold : .regular).foregroundStyle(style.translationColor.opacity(0.8))
+        } else if state.translating {
             ProgressView().controlSize(.mini)
         } else if segment.translateFailed {
             Button(tr("Dịch lỗi — thử lại", "Translation failed — retry")) { controller.translate(segment) }

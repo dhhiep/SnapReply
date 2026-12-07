@@ -93,7 +93,15 @@ final class TranscriptSession {
         self.updatedAt = Date()
     }
 
-    var sortedSegments: [TranscriptSegment] { segments.sorted { $0.startOffset < $1.startOffset } }
+    /// Lines in the order they were recorded. Arrival order is the truth: the audio offset can restart lower after an
+    /// interrupted recording, which used to slot new lines into the middle of the list.
+    var sortedSegments: [TranscriptSegment] {
+        segments.sorted { $0.createdAt != $1.createdAt ? $0.createdAt < $1.createdAt : $0.startOffset < $1.startOffset }
+    }
+
+    /// Where the next recording of this session continues from: never earlier than the last line already stored,
+    /// even if the saved total was lost because a previous recording was cut short.
+    var resumeOffset: Double { max(totalSeconds, segments.map(\.endOffset).max() ?? 0) }
 
     /// Language translations are written in.
     var target: OutputLanguage {

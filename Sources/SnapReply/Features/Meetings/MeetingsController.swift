@@ -13,16 +13,11 @@ final class MeetingsController: ObservableObject {
     @Published var selectedID: UUID?
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var recordingID: UUID?
-    @Published private(set) var elapsed: Double = 0          // seconds of the current session while recording
     @Published var errorText: String?
     @Published private(set) var appleStatus: AppleTranslationStatus = .notApplicable
-    @Published private(set) var liveTranslation = ""                  // streamed translation of the sentence being spoken
-    @Published private(set) var livePartials: [String: String] = [:]    // sentence being spoken now (engine item id -> text)
     @Published private(set) var summaryState: [UUID: SummaryState] = [:]
     /// Screen-only clear: lines that reached the list before this moment are hidden (and left out of summaries). Nothing is deleted.
     @Published private(set) var viewFrom: [UUID: Date] = [:]
-    @Published private(set) var translating: Set<UUID> = []    // segment ids queued or being translated
-    @Published private(set) var streaming: [UUID: String] = [:]  // text of in-flight translations (kept out of the database until complete)
 
     private let store = ThreadStore.shared
     private var capture: SystemAudioCapture?
@@ -30,6 +25,24 @@ final class MeetingsController: ObservableObject {
     private var baseOffset: Double = 0                         // session.totalSeconds when this recording began
     private var sampleCount = 0
     private var tick: Timer?
+    /// Fast-changing display state lives in its own objects so that only the views that show it redraw
+    /// (a partial result arrives ~8 times a second; redrawing every transcript row for each would freeze the window).
+    let live = LiveState()
+    private var rowStates: [UUID: RowState] = [:]
+    private var translating: Set<UUID> = []                  // segment ids queued or being translated
+
+    func rowState(_ id: UUID) -> RowState {
+        if let s = rowStates[id] { return s }
+        let s = RowState()
+        rowStates[id] = s
+        return s
+    }
+
+    private var elapsed: Double { get { live.elapsed } set { live.elapsed = newValue } }
+    private var liveTranslation: String { get { live.translation } set { live.translation = newValue } }
+    private var livePartials: [String: String] { get { live.partials } set { live.partials = newValue } }
+
+    private var tickCount = 0
     private var liveSource = ""                  // text liveTranslation belongs to
     private var liveTask: Task<Void, Never>?
     private var livePending: String?
@@ -49,6 +62,14 @@ final class MeetingsController: ObservableObject {
     private static let maxParallelTranslations = 3
 
     var isRecording: Bool { phase == .recording }
+
+#if DEBUG
+    /// Lets UI tests show a session as "being recorded" without real audio.
+    func debugSetRecording(_ id: UUID?) {
+        recordingID = id
+        phase = id == nil ? .idle : .recording
+    }
+#endif
 
     // MARK: Sessions
 
@@ -93,6 +114,16 @@ final class MeetingsController: ObservableObject {
     func clearScreen(_ session: TranscriptSession) { viewFrom[session.id] = Date() }
 
     func showFull(_ session: TranscriptSession) { viewFrom.removeValue(forKey: session.id) }
+
+    /// Drops the stored summary text (the transcript is untouched). Used by the summary popup's Clear.
+    func clearSummary(_ session: TranscriptSession) {
+        session.summary = ""
+        session.summaryVia = ""
+        session.summaryFromOffset = 0
+        session.summaryFromAt = 0
+        summaryState[session.id] = .idle
+        store.save()
+    }
 
     func visibleSegments(_ session: TranscriptSession) -> [TranscriptSegment] {
         guard let cut = viewFrom[session.id] else { return session.sortedSegments }
@@ -186,7 +217,7 @@ final class MeetingsController: ObservableObject {
         phase = .starting
         recordingID = session.id
         refreshAppleStatus(for: session)
-        baseOffset = session.totalSeconds
+        baseOffset = session.resumeOffset
         sampleCount = 0
         elapsed = baseOffset
         let sid = session.id
@@ -266,12 +297,22 @@ final class MeetingsController: ObservableObject {
         tick = nil
     }
 
+    /// Saves the recorded time of the session being recorded (also done on Stop).
+    private func persistElapsed() {
+        guard let s = session(withID: recordingID) else { return }
+        s.totalSeconds = max(s.totalSeconds, elapsed)
+        store.save()
+    }
+
     private func startTimer() {
+        tickCount = 0
         tick?.invalidate()
         tick = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.phase == .recording else { return }
                 self.elapsed = self.baseOffset + Double(self.sampleCount) / AudioChunker.sampleRate
+                self.tickCount += 1
+                if self.tickCount % 10 == 0 { self.persistElapsed() }      // every ~5 s, so a crash or relaunch loses no time
             }
         }
     }
@@ -343,13 +384,15 @@ final class MeetingsController: ObservableObject {
 
     private func translationClient() -> OpenAIClient {
         let m = UserDefaults.standard.string(forKey: Self.translateModelKey)?.trimmingCharacters(in: .whitespaces) ?? ""
-        // gpt-4.1-nano was retired by OpenAI: treat a stored choice of it as the current fastest small model
-        let model = m.isEmpty ? Self.defaultTranslateModel : (m == "gpt-4.1-nano" ? "gpt-5.4-nano" : m)
+        // gpt-4.1-nano was retired by OpenAI (and gpt-5.4-nano is marked deprecated): map stored choices of them to the current small model
+        let model = m.isEmpty || m == "gpt-4.1-nano" || m == "gpt-5.4-nano" ? Self.defaultTranslateModel : m
         return OpenAIClient(model: model)
     }
 
+    /// Pressing Summary generates a summary right away (default on); switchable in the summary popup.
+    static let autoSummaryKey = "meetingAutoSummary"
     static let translateModelKey = "meetingTranslateModel"
-    static let defaultTranslateModel = "gpt-4.1-mini"
+    static let defaultTranslateModel = "gpt-5.6-luna"
 
     private func recentOriginals(sessionID: UUID, before: Double) -> [String] {
         guard let s = session(withID: sessionID) else { return [] }
@@ -491,6 +534,7 @@ final class MeetingsController: ObservableObject {
         let id = segment.id
         guard !translating.contains(id), segment.session != nil else { return }
         translating.insert(id)
+        rowState(id).translating = true
         segment.translateFailed = false
         queue.append(segment)
         pump()
@@ -510,7 +554,12 @@ final class MeetingsController: ObservableObject {
 
     private func runTranslation(_ segment: TranscriptSegment) async {
         let id = segment.id
-        defer { translating.remove(id); streaming.removeValue(forKey: id) }
+        defer {
+            translating.remove(id)
+            let st = rowState(id)
+            st.translating = false
+            st.streaming = ""
+        }
         guard segment.modelContext != nil, let session = segment.session else { return }
         let target = session.target
         let start = segment.startOffset
@@ -544,7 +593,7 @@ final class MeetingsController: ObservableObject {
                 instructions: MeetingPrompts.translateSystem(target: target),
                 input: MeetingPrompts.translatePrompt(text: text, previous: previous)) {
                 acc += d
-                streaming[id] = acc.trimmingCharacters(in: .whitespacesAndNewlines)
+                rowState(id).streaming = acc.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             guard segment.modelContext != nil else { return }
             let out = acc.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -582,7 +631,7 @@ final class MeetingsController: ObservableObject {
             return
         }
         let fromOffset = cut == nil ? 0 : (visible.first?.startOffset ?? 0)
-        let sel = ProviderSelection.current
+        let sel = SummaryModel.effective          // its own model if chosen in the summary popup, else the chat one
         let target = session.target
         let transcript = MeetingPrompts.transcriptForSummary(session, since: cut)
         let askBack = MeetingPrompts.askBackLanguage(for: session)
@@ -621,4 +670,21 @@ final class MeetingsController: ObservableObject {
     func copy(_ session: TranscriptSession, mode: MeetingExportMode) {
         ClipboardService.copy(MeetingExporter.markdown(for: session, mode: mode))
     }
+}
+
+
+/// What is being said right now: the sentence in progress, its live translation, and the recording clock.
+@MainActor
+final class LiveState: ObservableObject {
+    @Published var partials: [String: String] = [:]
+    @Published var translation = ""
+    @Published var elapsed: Double = 0
+}
+
+/// Per-line progress of an in-flight translation; each transcript row observes only its own.
+@MainActor
+@Observable
+final class RowState {
+    var streaming = ""
+    var translating = false
 }

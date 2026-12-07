@@ -93,14 +93,17 @@ struct MeetingAppearancePopover: View {
                 .help(tr("Nhận dạng, dịch hiển thị và giọng đọc đều chạy trên máy. Cần macOS 26, ngôn ngữ nói cụ thể và gói ngôn ngữ đã tải.",
                          "Recognition, displayed translation and speech all run on this Mac. Needs macOS 26, a fixed spoken language and the downloaded language pack."))
             if appleOnly { appleStatusRow }
-            Text(tr("Dịch dòng live & giọng đọc bằng", "Live line & speech translated by")).font(.caption).foregroundStyle(.secondary)
-            Picker("", selection: $liveTranslator) {
-                ForEach(LiveTranslator.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+            // Apple only never calls OpenAI, so its engine and model pickers would only add clutter
+            if !appleOnly {
+                Text(tr("Dịch dòng live & giọng đọc bằng", "Live line & speech translated by")).font(.caption).foregroundStyle(.secondary)
+                Picker("", selection: $liveTranslator) {
+                    ForEach(LiveTranslator.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+                }
+                .labelsHidden().fixedSize()
+                if !appleOnly, liveTranslator == LiveTranslator.apple.rawValue { appleStatusRow }
+                Text(tr("Model dịch (OpenAI)", "Translation model (OpenAI)")).font(.caption).foregroundStyle(.secondary)
+                TranslateModelPicker().fixedSize()
             }
-            .labelsHidden().fixedSize()
-            if !appleOnly, liveTranslator == LiveTranslator.apple.rawValue { appleStatusRow }
-            Text(tr("Model dịch (OpenAI)", "Translation model (OpenAI)")).font(.caption).foregroundStyle(.secondary)
-            TranslateModelPicker().fixedSize()
             Text(tr("Âm lượng đọc", "Reading volume")).font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 Image(systemName: "speaker.fill").foregroundStyle(.secondary)
@@ -167,7 +170,8 @@ struct TranslateModelPicker: View {
     @AppStorage(MeetingsController.translateModelKey) private var model = MeetingsController.defaultTranslateModel
     var label: String = ""
 
-    static let suggested = ["gpt-5.4-nano", "gpt-4.1-mini", "gpt-4o-mini", "gpt-5.4-mini", "gpt-4.1"]
+    /// Fast, cheap and not deprecated first (gpt-5.6-luna: first word ~0.6 s in a measurement on 2026-12-08).
+    static let suggested = ["gpt-5.6-luna", "gpt-5.4-mini", "gpt-6-luna", "gpt-5.2", "gpt-4.1-mini"]
 
     private var choices: [String] {
         var list = Self.suggested
@@ -179,8 +183,7 @@ struct TranslateModelPicker: View {
     var body: some View {
         Picker(label, selection: $model) {
             ForEach(choices, id: \.self) { m in
-                Text(m == "gpt-5.4-nano" ? "gpt-5.4-nano · " + tr("nhanh nhất", "fastest")
-                     : m == "gpt-4.1-mini" ? "gpt-4.1-mini · " + tr("cân bằng", "balanced") : m).tag(m)
+                Text(ModelPricing.label(m) + (m == "gpt-5.6-luna" ? "  ·  " + tr("nhanh, rẻ", "fast, cheap") : "")).tag(m)
             }
         }
         .labelsHidden(label.isEmpty)

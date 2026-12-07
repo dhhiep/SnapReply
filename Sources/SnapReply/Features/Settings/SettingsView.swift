@@ -90,7 +90,7 @@ struct SettingsView: View {
             }
             HStack {
                 Picker("Model", selection: $model) {
-                    ForEach(modelChoices, id: \.self) { Text($0).tag($0) }
+                    ForEach(modelChoices, id: \.self) { Text(ModelPricing.label($0)).tag($0) }
                 }
                 Button { loadModels() } label: {
                     if loadingModels { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
@@ -102,6 +102,7 @@ struct SettingsView: View {
             Text(tr("Mặc định \(AppSettings.defaultModel). Model cần hỗ trợ ảnh. Bấm ⟳ để lấy danh sách theo key của bạn.",
                     "Default \(AppSettings.defaultModel). The model must support images. Press ⟳ to list the models your key can use."))
                 .font(.caption).foregroundStyle(.secondary)
+            Text(ModelPricing.footnote).font(.caption).foregroundStyle(.secondary)
             if let status { Text(status.text).font(.caption).foregroundStyle(status.ok ? .green : .red) }
         }
     }

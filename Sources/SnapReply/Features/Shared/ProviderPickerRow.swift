@@ -29,7 +29,7 @@ struct ProviderPickerRow: View {
             .labelsHidden().fixedSize()
             Picker("", selection: modelBinding) {
                 ForEach(ProviderSelection.models(for: provider), id: \.self) { m in
-                    Text(m == ProviderID.defaultModel ? tr("Mặc định", "Default") : m).tag(m)
+                    Text(m == ProviderID.defaultModel ? tr("Mặc định", "Default") : (provider == .openai ? ModelPricing.label(m) : m)).tag(m)
                 }
             }
             .labelsHidden().fixedSize()
@@ -75,8 +75,9 @@ struct ProviderMenu: View {
                 Section(p.title + ProviderAvailability.statusText(p)) {
                     ForEach(ProviderSelection.models(for: p), id: \.self) { m in
                         Button { choose(p, m) } label: {
-                            if current.provider == p && current.model == m { Label(name(m), systemImage: "checkmark") }
-                            else { Text(name(m)) }
+                            let title = p == .openai ? ModelPricing.label(m) : name(m)
+                            if current.provider == p && current.model == m { Label(title, systemImage: "checkmark") }
+                            else { Text(title) }
                         }
                         .disabled(!ProviderAvailability.isAvailable(p))
                     }

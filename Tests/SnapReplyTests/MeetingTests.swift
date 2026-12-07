@@ -198,4 +198,38 @@ final class MeetingTests: XCTestCase {
         c.showFull(s)
         XCTAssertEqual(c.visibleSegments(s).count, 4)
     }
+
+    @MainActor
+    func testClearSummaryKeepsTranscript() throws {
+        let schema = Schema([ChatThread.self, ChatMessage.self, TranscriptSession.self, TranscriptSegment.self])
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let s = TranscriptSession(title: "t")
+        s.summary = "old summary"; s.summaryVia = "OpenAI"; s.summaryFromOffset = 300; s.summaryFromAt = 123
+        container.mainContext.insert(s)
+        let seg = TranscriptSegment(start: 0, end: 5, original: "hello")
+        container.mainContext.insert(seg); seg.session = s
+        MeetingsController.shared.clearSummary(s)
+        XCTAssertTrue(s.summary.isEmpty)
+        XCTAssertEqual(s.summaryFromAt, 0)
+        XCTAssertEqual(s.segments.count, 1)
+    }
+
+    @MainActor
+    func testNewLinesStayAtTheEndEvenIfOffsetsRestartLower() throws {
+        let schema = Schema([ChatThread.self, ChatMessage.self, TranscriptSession.self, TranscriptSegment.self])
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let s = TranscriptSession(title: "t")
+        s.totalSeconds = 178                                        // stale: a recording was cut short before it saved
+        container.mainContext.insert(s)
+        let t0 = Date()
+        func add(_ start: Double, _ text: String, _ at: Double) {
+            let seg = TranscriptSegment(start: start, end: start + 3, original: text)
+            seg.createdAt = t0.addingTimeInterval(at)
+            container.mainContext.insert(seg); seg.session = s
+        }
+        add(100, "old a", 0); add(470, "old end", 1)
+        XCTAssertEqual(s.resumeOffset, 473, accuracy: 0.001)         // not 178: continues after the last stored line
+        add(200, "new after resume", 60)                             // an older bug gave such lower offsets
+        XCTAssertEqual(s.sortedSegments.map(\.original), ["old a", "old end", "new after resume"])
+    }
 }
