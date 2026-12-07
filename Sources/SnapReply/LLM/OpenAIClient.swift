@@ -41,7 +41,7 @@ struct OpenAIClient {
 
     // MARK: Translate (streaming text)
 
-    func translateStream(jpegs: [Data], ocrText: String, extraContext: String? = nil) -> AsyncThrowingStream<String, Error> {
+    func translateStream(jpegs: [Data], ocrText: String, extraContext: String? = nil, mode: ExplainMode = AppSettings.explainMode) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { cont in
             let task = Task {
                 do {
@@ -60,7 +60,7 @@ struct OpenAIClient {
                     }
                     let body: [String: Any] = [
                         "model": model,
-                        "instructions": PromptLibrary.translateSystem(mode: AppSettings.explainMode),
+                        "instructions": PromptLibrary.translateSystem(mode: mode),
                         "input": [["role": "user", "content": content]],
                         "stream": true,
                     ]
@@ -324,5 +324,63 @@ enum ModelCatalog {
             return !set.contains(String(id[..<r.lowerBound]))
         }
         return cleaned.sorted()
+    }
+}
+
+// MARK: Streaming plain text (live translation: first words show up in ~0.3 s)
+
+extension OpenAIClient {
+    func streamText(instructions: String, input: String) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { cont in
+            let task = Task {
+                do {
+                    let body: [String: Any] = [
+                        "model": model,
+                        "instructions": instructions,
+                        "input": [["role": "user", "content": [["type": "input_text", "text": input]]]],
+                        "stream": true,
+                    ]
+                    var req = try makeRequest(path: "responses", body: body)
+                    req.timeoutInterval = 30
+                    var attempt = 0
+                    var connected: URLSession.AsyncBytes?
+                    while connected == nil {
+                        do {
+                            let (b, resp) = try await session.bytes(for: req)
+                            guard let h = resp as? HTTPURLResponse else { throw LLMError.badOutput }
+                            if h.statusCode == 200 { connected = b; break }
+                            var data = Data()
+                            for try await x in b { data.append(x); if data.count > 4000 { break } }
+                            if Self.transientStatuses.contains(h.statusCode), attempt < retryDelays.count {
+                                try await Task.sleep(nanoseconds: UInt64(Self.waitSeconds(h, default: retryDelays[attempt]) * 1e9))
+                                attempt += 1
+                                continue
+                            }
+                            throw LLMError.from(status: h.statusCode, body: data)
+                        } catch let e as URLError where Self.isTransient(e) && attempt < retryDelays.count {
+                            try await Task.sleep(nanoseconds: UInt64(retryDelays[attempt] * 1e9))
+                            attempt += 1
+                        }
+                    }
+                    guard let bytes = connected else { throw LLMError.badOutput }
+                    for try await line in bytes.lines {
+                        guard line.hasPrefix("data: ") else { continue }
+                        let payload = String(line.dropFirst(6))
+                        if payload == "[DONE]" { break }
+                        guard let d = payload.data(using: .utf8),
+                              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                              let type = j["type"] as? String else { continue }
+                        if type == "response.output_text.delta", let delta = j["delta"] as? String { cont.yield(delta) }
+                        else if type == "response.completed" {
+                            UsageTracker.shared.recordOpenAI(usage: (j["response"] as? [String: Any])?["usage"] as? [String: Any])
+                        } else if type == "response.failed" || type == "error" { throw LLMError.badOutput }
+                    }
+                    cont.finish()
+                } catch let e as LLMError { cont.finish(throwing: e) }
+                catch is CancellationError { cont.finish() }
+                catch { cont.finish(throwing: LLMError.network(error.localizedDescription)) }
+            }
+            cont.onTermination = { _ in task.cancel() }
+        }
     }
 }

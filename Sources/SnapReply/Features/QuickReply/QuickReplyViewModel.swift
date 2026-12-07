@@ -22,6 +22,8 @@ struct DiscussTurn: Identifiable, Equatable {
 final class QuickReplyViewModel: ObservableObject {
     @Published var translateState: LoadState = .idle
     @Published var translation = ""
+    @Published var mode: ExplainMode = AppSettings.explainMode    // Gist or full translation, switchable per capture
+    private var modeCache: [ExplainMode: (text: String, notes: [String])] = [:]
     @Published var notes: [String] = []
 
     // Reply tab
@@ -54,6 +56,8 @@ final class QuickReplyViewModel: ObservableObject {
     /// Starts OCR + translation right away, while the user is still typing.
     func begin(imageURL: URL) {
         self.imageURL = imageURL
+        mode = AppSettings.explainMode
+        modeCache = [:]
         ocrTask = Task { await OCRService.recognize(imageURL) }
         startTranslate()
     }
@@ -72,7 +76,26 @@ final class QuickReplyViewModel: ObservableObject {
     /// The language menu changed: re-read the capture in the new explain language.
     func languageChanged(explainChanged: Bool) {
         guard explainChanged, imageURL != nil, translateState != .idle else { return }
+        modeCache = [:]
         startTranslate()
+    }
+
+    /// Switches between the short gist and the full translation. The choice becomes the default for next captures;
+    /// a result already fetched for the other mode is shown instantly.
+    func setMode(_ new: ExplainMode) {
+        guard new != mode else { return }
+        if translateState == .done { modeCache[mode] = (translation, notes) }
+        mode = new
+        UserDefaults.standard.set(new.rawValue, forKey: AppSettings.explainModeKey)
+        guard imageURL != nil else { return }
+        if let hit = modeCache[new] {
+            translateTask?.cancel()
+            translation = hit.text
+            notes = hit.notes
+            translateState = .done
+        } else {
+            startTranslate()
+        }
     }
 
     func startTranslate() {
@@ -82,6 +105,7 @@ final class QuickReplyViewModel: ObservableObject {
         translation = ""
         notes = []
         let extra = extraContext
+        let mode = self.mode
         translateTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -94,12 +118,14 @@ final class QuickReplyViewModel: ObservableObject {
                     ocr = await self.ocrTask?.value ?? ""
                 }
                 var raw = ""
-                for try await delta in client.translateStream(jpegs: jpegs, ocrText: ocr, extraContext: extra) {
+                for try await delta in client.translateStream(jpegs: jpegs, ocrText: ocr, extraContext: extra, mode: mode) {
                     raw += delta
                     let p = TranslationParse(raw: raw)
                     self.translation = p.body
                     self.notes = p.notes
                 }
+                guard self.mode == mode else { return }
+                self.modeCache[mode] = (self.translation, self.notes)
                 self.translateState = .done
             } catch {
                 if Task.isCancelled { return }
@@ -150,6 +176,7 @@ final class QuickReplyViewModel: ObservableObject {
     func retranslateWithContext() {
         let items = discussionItems
         extraContext = ThreadContextBuilder.build(items)
+        modeCache = [:]
         startTranslate()
     }
 

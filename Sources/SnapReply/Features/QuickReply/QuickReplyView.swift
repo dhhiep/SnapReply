@@ -41,8 +41,12 @@ struct QuickReplyView: View {
 
     private var header: some View {
         HStack {
-            Text(AppSettings.explainMode == .gist ? tr("Ý chính", "Gist") : tr("Bản dịch", "Translation"))
-                .font(.caption).foregroundStyle(.secondary)
+            Picker("", selection: Binding(get: { vm.mode }, set: { vm.setMode($0) })) {
+                Text(tr("Ý chính", "Gist")).tag(ExplainMode.gist)
+                Text(tr("Bản dịch", "Translation")).tag(ExplainMode.full)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .help(tr("Chuyển giữa ý chính ngắn và bản dịch đầy đủ", "Switch between the short gist and the full translation"))
             Spacer()
             LanguageMenu { vm.languageChanged(explainChanged: $0) }
             convertMenu
