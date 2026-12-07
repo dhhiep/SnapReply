@@ -81,6 +81,8 @@ final class TranscriptSession {
     var totalSeconds: Double = 0          // audio recorded so far; the next recording continues from here
     var summary: String = ""
     var summaryVia: String = ""
+    var summaryFromAt: Double = 0         // screen-clear cut-off (Unix time) the summary was made with; 0 = whole session
+    var summaryFromOffset: Double = 0     // the summary covers the transcript from this offset (s) on; 0 = whole session
     var targetLanguage: String = ""       // translate-to language code; "" = follow the explain language from Settings
     @Relationship(deleteRule: .cascade, inverse: \TranscriptSegment.session) var segments: [TranscriptSegment] = []
 
@@ -109,6 +111,7 @@ final class TranscriptSegment {
     var translation: String = ""
     var translationLanguage: String = ""  // OutputLanguage code the translation is in
     var translateFailed: Bool = false
+    var createdAt: Date = Date()          // when the line reached the list (the screen-clear cut-off compares against this)
 
     init(start: Double, end: Double, original: String) {
         self.id = UUID()

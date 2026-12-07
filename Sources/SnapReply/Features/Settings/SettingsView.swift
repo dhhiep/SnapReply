@@ -15,7 +15,8 @@ struct SettingsView: View {
     @AppStorage(ReplyStyle.toneKey) private var replyTone = ReplyTone.gentle.rawValue
     @AppStorage(ReplyStyle.noteKey) private var replyNote = ""
     @AppStorage(TranscriptionEngineID.key) private var sttEngine = TranscriptionEngineID.openai.rawValue
-    @AppStorage(MeetingsController.translateModelKey) private var meetingTranslateModel = MeetingsController.defaultTranslateModel
+    @AppStorage(LiveTranslator.key) private var liveTranslator = LiveTranslator.apple.rawValue
+    @AppStorage(LiveTranslator.appleOnlyKey) private var appleOnly = false
     @AppStorage(TranscriptionEngineID.modelKey) private var sttModel = TranscriptionEngineID.defaultModel
 
     @State private var usage: [ProviderID: UsageTotals] = [:]
@@ -67,8 +68,14 @@ struct SettingsView: View {
                         "Runs on this Mac; audio never leaves it. Pick a fixed spoken language per session; each language downloads a model once."))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            TextField(tr("Model dịch (nhanh: gpt-4.1-mini hoặc gpt-4.1-nano)", "Translation model (fast: gpt-4.1-mini or gpt-4.1-nano)"), text: $meetingTranslateModel)
-                .textFieldStyle(.roundedBorder)
+            Toggle(tr("Chỉ dùng Apple (không gọi OpenAI)", "Apple only (no OpenAI calls)"), isOn: $appleOnly)
+            Text(tr("Nhận dạng giọng nói, dịch hiển thị và giọng đọc đều trên máy; không cần API key cho phần này. Cần macOS 26, chọn ngôn ngữ nói cụ thể và tải gói ngôn ngữ (nút bánh răng trong phiên). Tóm tắt vẫn dùng provider bạn chọn khi bấm.",
+                    "Speech recognition, displayed translation and speech all run on this Mac; no API key needed for this part. Needs macOS 26, a fixed spoken language and the downloaded language pack (gear button in a session). Summaries still use the provider you pick when you press Summarize."))
+                .font(.caption).foregroundStyle(.secondary)
+            Picker(tr("Dịch dòng live & giọng đọc", "Live line & speech translation"), selection: $liveTranslator) {
+                ForEach(LiveTranslator.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+            }
+            TranslateModelPicker(label: tr("Model dịch (OpenAI)", "Translation model (OpenAI)"))
             Text(tr("Bản dịch dùng ngôn ngữ giải thích ở mục Content languages; dịch streaming ngay cả khi người ta còn đang nói.",
                     "Translation uses the explain language from Content languages and streams even while people are still speaking."))
                 .font(.caption).foregroundStyle(.secondary)

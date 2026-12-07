@@ -1,4 +1,5 @@
 import SwiftUI
+import Translation
 
 /// One session: record controls, summary, and the live transcript (original + translation, with timestamps).
 struct MeetingDetailView: View {
@@ -10,6 +11,9 @@ struct MeetingDetailView: View {
     @AppStorage(MeetingFont.key) private var fontSize = MeetingFont.defaultSize
     @AppStorage(MeetingTextColor.key) private var colorRaw = MeetingTextColor.auto.rawValue
     @State private var showAppearance = false
+    @State private var showSummary = false
+    @State private var downloadConfig: TranslationSession.Configuration?
+    @AppStorage(SpeechOutput.enabledKey) private var speakOn = false
     @State private var confirmClear = false
 
     private var recordingHere: Bool { controller.recordingID == session.id }
@@ -26,12 +30,20 @@ struct MeetingDetailView: View {
             if let e = controller.errorText { errorBar(e) }
             transcript
         }
-        .confirmationDialog(tr("Xoá toàn bộ nội dung phiên này?", "Clear this session's conversation?"),
+        .onAppear { controller.refreshAppleStatus(for: session) }
+        .sheet(isPresented: $showSummary) { MeetingSummarySheet(session: session) }
+        // Downloading a language pack needs a SwiftUI translation session: the system shows its own download sheet.
+        .translationTask(downloadConfig) { tsession in
+            do { try await tsession.prepareTranslation() } catch { controller.errorText = error.localizedDescription }
+            controller.refreshAppleStatus(for: session)
+            downloadConfig = nil
+        }
+        .confirmationDialog(tr("Xoá vĩnh viễn nội dung phiên này?", "Permanently delete this session's conversation?"),
                             isPresented: $confirmClear, titleVisibility: .visible) {
             Button(tr("Xoá nội dung (không hoàn tác)", "Clear (cannot be undone)"), role: .destructive) { controller.clear(session) }
             Button(tr("Huỷ", "Cancel"), role: .cancel) {}
         } message: {
-            Text(tr("Xoá bản ghi, bản dịch và tóm tắt; phiên được giữ lại và đếm giờ lại từ 0.",
+            Text(tr("Xoá bản ghi, bản dịch và tóm tắt vĩnh viễn; phiên được giữ lại và đếm giờ lại từ 0. (Muốn chỉ ẩn trên màn hình, dùng nút Xoá màn hình.)",
                     "Removes the transcript, translations and summary; the session stays and its clock restarts at 0."))
         }
     }
@@ -43,36 +55,31 @@ struct MeetingDetailView: View {
             HStack {
                 Text(session.title).font(.headline).lineLimit(1)
                 Spacer()
+                screenButtons
+                speakButton
                 summaryButton
                 exportMenu
                 recordButton
             }
             HStack(spacing: 10) {
-                Picker("", selection: Binding(
+                LanguageDropdown(selection: Binding(
                     get: { session.sourceLanguage },
-                    set: { controller.setSourceLanguage($0, for: session) })) {
-                    Text(tr("Tự nhận diện", "Auto-detect")).tag("auto")
-                    ForEach(OutputLanguage.all) { Text($0.display).tag($0.code) }
-                }
-                .labelsHidden().fixedSize().disabled(controller.phase != .idle)
-                .help(tr("Ngôn ngữ đang được nói", "Spoken language"))
-                Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                Picker("", selection: Binding(
+                    set: { controller.setSourceLanguage($0, for: session) }), includeAuto: true, disabled: controller.phase != .idle)
+                    .help(tr("Ngôn ngữ đang được nói", "Spoken language"))
+                Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                LanguageDropdown(selection: Binding(
                     get: { session.target.code },
-                    set: { controller.setTargetLanguage($0, for: session) })) {
-                    ForEach(OutputLanguage.all) { Text($0.display).tag($0.code) }
-                }
-                .labelsHidden().fixedSize()
-                .help(tr("Dịch sang (mặc định theo Cài đặt)", "Translate to (defaults to Settings)"))
+                    set: { controller.setTargetLanguage($0, for: session) }))
+                    .help(tr("Dịch sang (mặc định theo Cài đặt)", "Translate to (defaults to Settings)"))
                 Spacer()
                 Picker("", selection: $viewModeRaw) {
                     ForEach(MeetingViewMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
                 }
-                .labelsHidden().fixedSize()
+                .labelsHidden().fixedSize().controlSize(.small)
                 .help(tr("Hiện bản gốc, bản dịch hoặc cả hai", "Show original, translation or both"))
-                Button { showAppearance.toggle() } label: { Image(systemName: "textformat.size") }
-                    .buttonStyle(.borderless).help(tr("Cỡ chữ và màu", "Font size and colour"))
-                    .popover(isPresented: $showAppearance, arrowEdge: .bottom) { MeetingAppearancePopover() }
+                Button { showAppearance.toggle() } label: { Image(systemName: "gearshape") }
+                    .buttonStyle(.borderless).help(tr("Tuỳ chọn hiển thị, giọng đọc và dịch", "Display, speech and translation options"))
+                    .popover(isPresented: $showAppearance, arrowEdge: .bottom) { MeetingAppearancePopover(session: session, onDownload: requestLanguagePack) }
                 if recordingHere || controller.phase == .starting {
                     Label(MeetingExporter.clock(controller.elapsed), systemImage: "record.circle")
                         .foregroundStyle(.red).monospacedDigit()
@@ -83,6 +90,13 @@ struct MeetingDetailView: View {
             .font(.callout)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    private func requestLanguagePack() {
+        showAppearance = false
+        guard session.sourceLanguage != "auto" else { return }
+        downloadConfig = TranslationSession.Configuration(source: Locale.Language(identifier: session.sourceLanguage),
+                                                          target: Locale.Language(identifier: session.target.code))
     }
 
     private var recordButton: some View {
@@ -100,12 +114,50 @@ struct MeetingDetailView: View {
         .help(tr("Ghi âm thanh phát ra từ máy (video, Teams, Zoom…) rồi dịch", "Capture what the Mac plays (video, Teams, Zoom…) and translate it"))
     }
 
-    private var summaryButton: some View {
-        Button { controller.summarize(session) } label: {
-            if controller.summaryState[session.id] == .loading { ProgressView().controlSize(.small) }
-            else { Label(tr("Tóm tắt", "Summarize"), systemImage: "text.alignleft") }
+    /// Screen-only clear and "full conversation": the saved transcript is never touched.
+    private var screenButtons: some View {
+        let cleared = controller.viewFrom[session.id] != nil
+        return HStack(spacing: 4) {
+            Button { controller.clearScreen(session) } label: { Label(tr("Xoá màn hình", "Clear screen"), systemImage: "eraser") }
+                .buttonStyle(.bordered)
+                .help(tr("Chỉ ẩn chữ đang hiện trên màn hình. Toàn bộ phiên vẫn được lưu; Tóm tắt chỉ tính từ đây.",
+                         "Only hides the text on screen. The whole session stays saved; Summary only covers what comes after."))
+            Button { controller.showFull(session) } label: { Label(tr("Toàn bộ", "Full"), systemImage: "list.bullet") }
+                .tint(cleared ? nil : .accentColor)
+                .buttonStyle(.bordered)
+                .help(tr("Hiện lại toàn bộ hội thoại; Tóm tắt tính cho cả phiên.", "Show the full conversation; Summary covers the whole session."))
+                .disabled(!cleared)
         }
-        .disabled(session.segments.isEmpty || controller.summaryState[session.id] == .loading)
+        .controlSize(.small)
+    }
+
+    private var speakButton: some View {
+        Button {
+            speakOn.toggle()
+            if speakOn, !SpeechOutput.hasVoice(for: session.target.code) {
+                controller.errorText = tr("Máy chưa có giọng đọc cho ngôn ngữ này. Cài thêm trong Cài đặt hệ thống → Trợ năng → Nội dung được đọc.",
+                                          "No system voice for this language. Add one in System Settings → Accessibility → Spoken Content.")
+            }
+            if !speakOn { SpeechOutput.shared.stop() }
+        } label: { Image(systemName: speakOn ? "speaker.wave.2.fill" : "speaker.slash") }
+        .buttonStyle(.borderless)
+        .help(tr("Đọc to bản dịch khi đang ghi (giọng hệ thống, nên dùng tai nghe)", "Read the translation aloud while recording (system voice, headphones recommended)"))
+    }
+
+    /// Opens the summary popup; generates one first if the session has none yet.
+    private var summaryButton: some View {
+        Button {
+            showSummary = true
+            // no summary yet, or the screen scope changed since it was made: build the one for what is on screen now
+            let scope = controller.viewFrom[session.id]?.timeIntervalSince1970 ?? 0
+            let stale = session.summary.isEmpty || abs(scope - session.summaryFromAt) > 0.001
+            if stale, controller.summaryState[session.id] != .loading { controller.summarize(session) }
+        } label: {
+            if controller.summaryState[session.id] == .loading { ProgressView().controlSize(.small) }
+            else { Label(tr("Tóm tắt", "Summary"), systemImage: "text.alignleft") }
+        }
+        .disabled(session.segments.isEmpty && session.summary.isEmpty)
+        .help(tr("Mở bản tóm tắt (tạo mới nếu chưa có)", "Open the summary (generated if there is none yet)"))
     }
 
     private var exportMenu: some View {
@@ -121,7 +173,7 @@ struct MeetingDetailView: View {
                 Button(tr("Dịch", "Translation")) { controller.copy(session, mode: .translation) }
             }
             Divider()
-            Button(tr("Xoá toàn bộ nội dung phiên…", "Clear conversation…"), role: .destructive) { confirmClear = true }
+            Button(tr("Xoá vĩnh viễn nội dung phiên…", "Delete conversation permanently…"), role: .destructive) { confirmClear = true }
                 .disabled(recordingHere || session.segments.isEmpty)
             Divider()
             Button(tr("Dịch lại các đoạn thiếu / sai ngôn ngữ", "Translate missing / wrong-language lines")) {
@@ -149,7 +201,12 @@ struct MeetingDetailView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    summaryCard
+                    Color.clear.frame(height: 0).id("top")
+                    if controller.viewFrom[session.id] != nil, controller.visibleSegments(session).isEmpty {
+                        Text(tr("Màn hình đã được xoá. Hội thoại đầy đủ vẫn được lưu; bấm \"Toàn bộ\" để xem lại.",
+                                "Screen cleared. The full conversation is still saved; press \"Full\" to see it again."))
+                            .foregroundStyle(.secondary).padding(.top, 8)
+                    }
                     if session.segments.isEmpty {
                         Text(recordingHere
                              ? tr("Đang nghe… bản ghi sẽ hiện sau vài giây khi có người nói.", "Listening… text appears a few seconds after someone speaks.")
@@ -157,7 +214,7 @@ struct MeetingDetailView: View {
                                   "Press Start, then play a video or join the call. SnapReply's own sound is not captured."))
                             .foregroundStyle(.secondary).padding(.top, 20)
                     }
-                    ForEach(session.sortedSegments) { seg in
+                    ForEach(controller.visibleSegments(session)) { seg in
                         SegmentRow(segment: seg, style: style).id(seg.id)
                     }
                     if recordingHere, let live = controller.livePartials.values.first(where: { !$0.isEmpty }) {
@@ -174,7 +231,7 @@ struct MeetingDetailView: View {
                             .font(.system(size: style.size))
                         }
                     }
-                    Color.clear.frame(height: 1).id("end")
+                    Color.clear.frame(height: 64).id("end")      // breathing room under the last line
                 }
                 .padding(16)
             }
@@ -187,26 +244,6 @@ struct MeetingDetailView: View {
             .onChange(of: session.segments.count) { _, _ in
                 if recordingHere { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             }
-        }
-    }
-
-    @ViewBuilder private var summaryCard: some View {
-        if case .failed(let msg) = controller.summaryState[session.id] {
-            Text(msg).font(.callout).foregroundStyle(.red)
-        }
-        if !session.summary.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Label(tr("Tóm tắt", "Summary"), systemImage: "text.alignleft").font(.subheadline.bold())
-                    if !session.summaryVia.isEmpty { Text(session.summaryVia).font(.caption).foregroundStyle(.secondary) }
-                    Spacer()
-                    Button { ClipboardService.copy(session.summary) } label: { Image(systemName: "doc.on.doc") }
-                        .buttonStyle(.borderless).help(tr("Copy tóm tắt", "Copy summary"))
-                }
-                Text(.init(session.summary)).textSelection(.enabled)
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.08)))
         }
     }
 }

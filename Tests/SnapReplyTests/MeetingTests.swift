@@ -140,4 +140,62 @@ final class MeetingTests: XCTestCase {
         XCTAssertTrue(text.contains("line 49"))
         XCTAssertFalse(text.contains("line 0 "))
     }
+
+    @MainActor
+    func testOpenQuestionsAreBilingualOnlyWhenLanguagesDiffer() throws {
+        let schema = Schema([ChatThread.self, ChatMessage.self, TranscriptSession.self, TranscriptSegment.self])
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let s = TranscriptSession(title: "t")
+        s.sourceLanguage = "ja"
+        s.targetLanguage = "vi"
+        container.mainContext.insert(s)
+        XCTAssertEqual(MeetingPrompts.askBackLanguage(for: s), "Japanese")
+        let prompt = MeetingPrompts.summarySystem(target: s.target, askBack: "Japanese")
+        XCTAssertTrue(prompt.contains("TWO lines"))
+        XCTAssertTrue(prompt.contains("in Japanese"))
+        s.sourceLanguage = "vi"                                       // same as the target: one language is enough
+        XCTAssertNil(MeetingPrompts.askBackLanguage(for: s))
+        XCTAssertFalse(MeetingPrompts.summarySystem(target: s.target).contains("TWO lines"))
+    }
+
+    @MainActor
+    func testClearScreenHidesOldKeepsNewAndScopesSummary() throws {
+        let schema = Schema([ChatThread.self, ChatMessage.self, TranscriptSession.self, TranscriptSegment.self])
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let s = TranscriptSession(title: "t")
+        container.mainContext.insert(s)
+        let now = Date()
+        func add(_ start: Double, _ text: String, at: Date) {
+            let seg = TranscriptSegment(start: start, end: start + 5, original: text)
+            seg.createdAt = at
+            container.mainContext.insert(seg); seg.session = s
+        }
+        add(0, "ticket one a", at: now.addingTimeInterval(-60))
+        add(120, "ticket one b", at: now.addingTimeInterval(-30))
+        let c = MeetingsController.shared
+        c.showFull(s)
+        XCTAssertEqual(c.visibleSegments(s).count, 2)
+
+        c.clearScreen(s)                                              // switching to ticket two
+        XCTAssertEqual(c.visibleSegments(s).count, 0)
+        add(300, "ticket two a", at: Date().addingTimeInterval(1))    // lines that arrive afterwards show up as usual
+        add(310, "ticket two b", at: Date().addingTimeInterval(2))
+        XCTAssertEqual(c.visibleSegments(s).map(\.original), ["ticket two a", "ticket two b"])
+        XCTAssertEqual(s.segments.count, 4)                           // nothing deleted
+
+        let cut = c.viewFrom[s.id]
+        let text = MeetingPrompts.transcriptForSummary(s, since: cut)
+        XCTAssertTrue(text.contains("ticket two"))
+        XCTAssertFalse(text.contains("ticket one"))
+        XCTAssertTrue(MeetingPrompts.transcriptForSummary(s).contains("ticket one a"))   // full scope still sees everything
+
+        s.summaryFromOffset = 300
+        s.summary = "x"
+        let md = MeetingExporter.markdown(for: s, mode: .original)
+        XCTAssertTrue(md.contains("## Summary (from 5:00 on)"))
+        XCTAssertTrue(md.contains("ticket one a"))                    // export keeps the full transcript
+
+        c.showFull(s)
+        XCTAssertEqual(c.visibleSegments(s).count, 4)
+    }
 }

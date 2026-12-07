@@ -15,9 +15,12 @@ final class MeetingsController: ObservableObject {
     @Published private(set) var recordingID: UUID?
     @Published private(set) var elapsed: Double = 0          // seconds of the current session while recording
     @Published var errorText: String?
+    @Published private(set) var appleStatus: AppleTranslationStatus = .notApplicable
     @Published private(set) var liveTranslation = ""                  // streamed translation of the sentence being spoken
     @Published private(set) var livePartials: [String: String] = [:]    // sentence being spoken now (engine item id -> text)
     @Published private(set) var summaryState: [UUID: SummaryState] = [:]
+    /// Screen-only clear: lines that reached the list before this moment are hidden (and left out of summaries). Nothing is deleted.
+    @Published private(set) var viewFrom: [UUID: Date] = [:]
     @Published private(set) var translating: Set<UUID> = []    // segment ids queued or being translated
     @Published private(set) var streaming: [UUID: String] = [:]  // text of in-flight translations (kept out of the database until complete)
 
@@ -34,6 +37,15 @@ final class MeetingsController: ObservableObject {
     private var partialFlushScheduled = false
     private var queue: [TranscriptSegment] = []
     private var running = 0
+    // early speech: phrases of the sentence still being spoken, translated one by one and read at once
+    private var spokenWords = 0
+    private var lastPartialText = ""
+    private var lastPartialStable = 0
+    private var phraseQueue: [(seq: Double, text: String)] = []
+    private var phraseSeq = 0.0
+    private var phraseRunning = false
+    private var recentPhrases: [String] = []
+    private var liveIsApple = false          // the live line came from Apple, so it must not replace the final OpenAI translation
     private static let maxParallelTranslations = 3
 
     var isRecording: Bool { phase == .recording }
@@ -74,6 +86,19 @@ final class MeetingsController: ObservableObject {
         store.save()
     }
 
+    // MARK: Screen-only clear
+
+    /// Clears the screen for now: lines already in the list are hidden, lines that arrive later show up as usual.
+    /// The full conversation stays saved and exportable. Works while recording or not.
+    func clearScreen(_ session: TranscriptSession) { viewFrom[session.id] = Date() }
+
+    func showFull(_ session: TranscriptSession) { viewFrom.removeValue(forKey: session.id) }
+
+    func visibleSegments(_ session: TranscriptSession) -> [TranscriptSegment] {
+        guard let cut = viewFrom[session.id] else { return session.sortedSegments }
+        return session.sortedSegments.filter { $0.createdAt > cut }
+    }
+
     /// Removes the transcript, translation, summary and recorded time; the session itself stays.
     func clear(_ session: TranscriptSession) {
         guard recordingID != session.id else { return }
@@ -82,6 +107,9 @@ final class MeetingsController: ObservableObject {
         session.summary = ""
         session.summaryVia = ""
         session.totalSeconds = 0
+        session.summaryFromOffset = 0
+        session.summaryFromAt = 0
+        viewFrom.removeValue(forKey: session.id)
         session.updatedAt = Date()
         summaryState[session.id] = .idle
         errorText = nil
@@ -93,6 +121,7 @@ final class MeetingsController: ObservableObject {
         guard code != session.target.code else { return }
         session.targetLanguage = code
         store.save()
+        refreshAppleStatus(for: session)
         if recordingID == session.id {
             liveTask?.cancel()
             liveTranslation = ""
@@ -101,10 +130,25 @@ final class MeetingsController: ObservableObject {
         translateMissing(in: session)
     }
 
+    /// Shows an error unless it is just a cancelled task (we cancel stale translations on purpose); keeps the first one.
+    private func report(_ error: Error) {
+        if Self.isCancellation(error) { return }
+        if errorText == nil { errorText = error.localizedDescription }
+    }
+
+    nonisolated static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled { return true }
+        if let e = error as? LLMError, case .network(let m) = e, m.lowercased().contains("cancel") { return true }
+        return ns.localizedDescription.contains("CancellationError")
+    }
+
     func setSourceLanguage(_ code: String, for session: TranscriptSession) {
         session.sourceLanguage = code
         UserDefaults.standard.set(code, forKey: Self.sourceLanguageKey)
         store.save()
+        refreshAppleStatus(for: session)
     }
 
     // MARK: Recording
@@ -112,7 +156,7 @@ final class MeetingsController: ObservableObject {
     func start(_ session: TranscriptSession) {
         guard phase == .idle else { return }
         errorText = nil
-        guard APIKeyStore.readKey() != nil else {
+        guard LiveTranslator.appleOnly || APIKeyStore.readKey() != nil else {
             errorText = LLMError.noKey.localizedDescription
             return
         }
@@ -123,7 +167,7 @@ final class MeetingsController: ObservableObject {
             return
         }
         let engine: TranscriptionEngine
-        switch TranscriptionEngineID.current {
+        switch LiveTranslator.appleOnly ? TranscriptionEngineID.apple : TranscriptionEngineID.current {
         case .openai, .openaiBatch:
             let code = session.sourceLanguage == "auto" ? nil : OpenAITranscriber.isoCode(for: session.sourceLanguage)
             engine = TranscriptionEngineID.current == .openai ? OpenAIRealtimeEngine(language: code) : OpenAITranscriptionEngine(language: code)
@@ -141,16 +185,23 @@ final class MeetingsController: ObservableObject {
 
         phase = .starting
         recordingID = session.id
+        refreshAppleStatus(for: session)
         baseOffset = session.totalSeconds
         sampleCount = 0
         elapsed = baseOffset
         let sid = session.id
         Task {
             do {
+                if LiveTranslator.appleOnly, session.sourceLanguage != session.target.code {
+                    guard #available(macOS 26, *), await AppleTranslator.status(from: session.sourceLanguage, to: session.target.code) == .ready else {
+                        throw LLMError.provider(tr("Chế độ Apple only cần gói ngôn ngữ \(session.sourceLanguage) → \(session.target.code). Mở nút bánh răng ⚙︎ trong phiên và bấm Tải gói ngôn ngữ.",
+                                                   "Apple only needs the \(session.sourceLanguage) → \(session.target.code) language pack. Open the gear button ⚙︎ in the session and press Download language pack."))
+                    }
+                }
                 try await engine.start(
                     onPartial: { id, text in Task { @MainActor in self.partial(id: id, text: text, sessionID: sid) } },
                     onSegment: { seg in Task { @MainActor in self.received(seg, sessionID: sid) } },
-                    onError: { err in Task { @MainActor in self.errorText = err.localizedDescription } })
+                    onError: { err in Task { @MainActor in self.report(err) } })
                 let cap = SystemAudioCapture()
                 try await cap.start(
                     onSamples: { [weak self] samples in
@@ -159,7 +210,7 @@ final class MeetingsController: ObservableObject {
                     },
                     onStop: { err in
                         Task { @MainActor in
-                            if self.phase == .recording { self.errorText = err?.localizedDescription; self.stop() }
+                            if self.phase == .recording { if let err { self.report(err) }; self.stop() }
                         }
                     })
                 self.engine = engine
@@ -168,7 +219,7 @@ final class MeetingsController: ObservableObject {
                 self.startTimer()
             } catch {
                 await engine.finish()
-                self.errorText = error.localizedDescription
+                self.report(error)
                 self.reset()
             }
         }
@@ -194,6 +245,7 @@ final class MeetingsController: ObservableObject {
     }
 
     private func reset() {
+        SpeechOutput.shared.stop()
         capture = nil
         engine = nil
         recordingID = nil
@@ -202,6 +254,11 @@ final class MeetingsController: ObservableObject {
         liveTranslation = ""
         liveSource = ""
         livePending = nil
+        spokenWords = 0
+        lastPartialText = ""
+        lastPartialStable = 0
+        phraseQueue = []
+        recentPhrases = []
         liveTask?.cancel()
         liveTask = nil
         phase = .idle
@@ -239,6 +296,7 @@ final class MeetingsController: ObservableObject {
             if self.livePartials != self.pendingPartials { self.livePartials = self.pendingPartials }
             if let latest = self.pendingPartials.values.max(by: { $0.count < $1.count }), latest.count >= 6 {
                 self.translateLive(latest, sessionID: sessionID)
+                if self.earlyVoice { self.speakEarly(latest, sessionID: sessionID) }
             }
         }
     }
@@ -254,17 +312,26 @@ final class MeetingsController: ObservableObject {
         liveSource = text
         let target = session(withID: sessionID)?.target ?? OutputLanguage.explain
         let previous = recentOriginals(sessionID: sessionID, before: .infinity)
+        let appleNow = (session(withID: sessionID)).map { appleIsUsable($0) } ?? false
+        if LiveTranslator.appleOnly, !appleNow { liveSource = ""; return }      // Apple only: never fall back to OpenAI
         liveTask = Task {
             do {
-                var acc = ""
-                for try await d in self.translationClient().streamText(
-                    instructions: MeetingPrompts.translateSystem(target: target),
-                    input: MeetingPrompts.translatePrompt(text: text, previous: previous)) {
-                    acc += d
-                    if self.liveSource == text { self.liveTranslation = acc.trimmingCharacters(in: .whitespacesAndNewlines) }
+                if appleNow, let sess = self.session(withID: sessionID) {
+                    // on-device: no streaming needed, the whole phrase is ready in tens of milliseconds
+                    let r = try await self.quickTranslate(text, previous: [], session: sess, phrase: false)
+                    if self.liveSource == text { self.liveTranslation = r.text; self.liveIsApple = r.apple }
+                } else {
+                    self.liveIsApple = false
+                    var acc = ""
+                    for try await d in self.translationClient().streamText(
+                        instructions: MeetingPrompts.translateSystem(target: target),
+                        input: MeetingPrompts.translatePrompt(text: text, previous: previous)) {
+                        acc += d
+                        if self.liveSource == text { self.liveTranslation = acc.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    }
                 }
             } catch {
-                if self.errorText == nil { self.errorText = error.localizedDescription }
+                self.report(error)
             }
             self.liveTask = nil
             if let next = self.livePending {
@@ -276,7 +343,9 @@ final class MeetingsController: ObservableObject {
 
     private func translationClient() -> OpenAIClient {
         let m = UserDefaults.standard.string(forKey: Self.translateModelKey)?.trimmingCharacters(in: .whitespaces) ?? ""
-        return OpenAIClient(model: m.isEmpty ? Self.defaultTranslateModel : m)
+        // gpt-4.1-nano was retired by OpenAI: treat a stored choice of it as the current fastest small model
+        let model = m.isEmpty ? Self.defaultTranslateModel : (m == "gpt-4.1-nano" ? "gpt-5.4-nano" : m)
+        return OpenAIClient(model: model)
     }
 
     static let translateModelKey = "meetingTranslateModel"
@@ -295,17 +364,126 @@ final class MeetingsController: ObservableObject {
         session.updatedAt = Date()
         store.save()
         // Reuse the live translation only if its stream finished for exactly this sentence; otherwise translate afresh.
-        if liveTask == nil, !liveTranslation.isEmpty, Self.normalized(liveSource) == Self.normalized(seg.text) {
+        if liveTask == nil, !liveIsApple || LiveTranslator.appleOnly, !liveTranslation.isEmpty, Self.normalized(liveSource) == Self.normalized(seg.text) {
             m.translation = liveTranslation
             m.translationLanguage = session.target.code
             store.save()
+            speak(m)
         } else {
             translate(m)
         }
+        if earlyVoice { speakRemainder(of: seg.text, sessionID: sessionID) }
         liveTask?.cancel()
         liveTranslation = ""
         liveSource = ""
         livePending = nil
+    }
+
+    // MARK: Apple on-device translation (live line + early speech)
+
+    /// Re-checks whether the Apple language pack for this session's pair is installed.
+    func refreshAppleStatus(for session: TranscriptSession) {
+        guard recordingID == nil || recordingID == session.id else { return }
+        let src = session.sourceLanguage, dst = session.target.code
+        Task {
+            guard #available(macOS 26, *) else { self.appleStatus = .notApplicable; return }
+            self.appleStatus = await AppleTranslator.status(from: src, to: dst)
+        }
+    }
+
+    private func appleIsUsable(_ session: TranscriptSession) -> Bool {
+        guard #available(macOS 26, *) else { return false }
+        return (LiveTranslator.current == .apple || LiveTranslator.appleOnly) && appleStatus == .ready
+            && session.sourceLanguage != "auto" && session.sourceLanguage != session.target.code
+    }
+
+    /// Fast translation for speech and the live line: Apple on-device when ready, otherwise OpenAI (streamed to completion).
+    private func quickTranslate(_ text: String, previous: [String], session: TranscriptSession, phrase: Bool) async throws -> (text: String, apple: Bool) {
+        if #available(macOS 26, *), appleIsUsable(session) {
+            do {
+                let out = try await AppleTranslator.shared.translate(text, from: session.sourceLanguage, to: session.target.code)
+                return (out, true)
+            } catch {
+                if LiveTranslator.appleOnly { throw error }
+                appleStatus = .needsDownload          // not installed after all, or failed: fall back to OpenAI from now on
+            }
+        }
+        if LiveTranslator.appleOnly {
+            throw LLMError.provider(tr("Apple only: chưa dịch được (thiếu gói ngôn ngữ hoặc ngôn ngữ nói là Tự nhận diện).",
+                                       "Apple only: cannot translate (language pack missing, or spoken language is Auto)."))
+        }
+        var out = ""
+        for try await d in translationClient().streamText(
+            instructions: phrase ? MeetingPrompts.phraseSystem(target: session.target) : MeetingPrompts.translateSystem(target: session.target),
+            input: phrase ? MeetingPrompts.phrasePrompt(text: text, previous: previous) : MeetingPrompts.translatePrompt(text: text, previous: previous)) {
+            out += d
+        }
+        return (out.trimmingCharacters(in: .whitespacesAndNewlines), false)
+    }
+
+    // MARK: Early speech (phrase by phrase)
+
+    private var earlyVoice: Bool { SpeechOutput.enabled && SpeechOutput.early && phase == .recording }
+
+    /// Takes the stable beginning of the sentence being spoken (up to the last punctuation, or all but the last 2 words once
+    /// 8 are waiting), translates it on its own and reads it, without waiting for the sentence to end.
+    private func speakEarly(_ text: String, sessionID: UUID) {
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        if words.count < spokenWords { spokenWords = 0 }        // text was revised or a new sentence started
+        if text != lastPartialText {
+            let previous = lastPartialText.split(whereSeparator: \.isWhitespace).map(String.init)
+            lastPartialStable = PhraseCutter.stableCount(previous: previous, current: words)
+            lastPartialText = text
+        }
+        // On-device translation is fast, so phrases can be shorter; OpenAI needs a bit more text per request.
+        let fast = session(withID: sessionID).map { appleIsUsable($0) } ?? false
+        guard let c = PhraseCutter.cut(words: words, alreadySpoken: spokenWords, stableCount: lastPartialStable,
+                                       fallbackWords: fast ? 4 : 6) else { return }
+        let chunk = words[spokenWords..<c].joined(separator: " ")
+        spokenWords = c
+        enqueuePhrase(chunk, sessionID: sessionID)
+    }
+
+    /// The sentence is final: read whatever part was not read early.
+    private func speakRemainder(of text: String, sessionID: UUID) {
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        let rest = words.dropFirst(min(spokenWords, words.count)).joined(separator: " ")
+        spokenWords = 0
+        lastPartialText = ""
+        lastPartialStable = 0
+        if !rest.isEmpty { enqueuePhrase(rest, sessionID: sessionID) }
+    }
+
+    private func enqueuePhrase(_ text: String, sessionID: UUID) {
+        phraseSeq += 1
+        phraseQueue.append((phraseSeq, text))
+        if phraseQueue.count > 3 { phraseQueue.removeFirst(phraseQueue.count - 2) }     // fell behind: skip the oldest
+        guard !phraseRunning else { return }
+        phraseRunning = true
+        Task { await self.drainPhrases(sessionID) }
+    }
+
+    /// Translates queued phrases strictly one after another so they are read in order.
+    private func drainPhrases(_ sid: UUID) async {
+        defer { phraseRunning = false }
+        while !phraseQueue.isEmpty, recordingID == sid, let session = session(withID: sid) {
+            let item = phraseQueue.removeFirst()
+            let target = session.target
+            do {
+                let r = try await quickTranslate(item.text, previous: Array(recentPhrases.suffix(2)), session: session, phrase: true)
+                recentPhrases.append(item.text)
+                SpeechOutput.shared.enqueue(r.text, order: item.seq, languageCode: target.code)
+            } catch {
+                report(error)
+            }
+        }
+    }
+
+    /// Reads a freshly translated line aloud while its session is being recorded and speech output is on.
+    private func speak(_ segment: TranscriptSegment) {
+        guard phase == .recording, segment.session?.id == recordingID, SpeechOutput.enabled, !SpeechOutput.early,
+              !segment.translation.isEmpty, let code = segment.session?.target.code else { return }
+        SpeechOutput.shared.enqueue(segment.translation, order: segment.startOffset, languageCode: code)
     }
 
     /// Queues a translation (at most `maxParallelTranslations` run at once, so a burst of fast speech cannot flood the API).
@@ -338,6 +516,28 @@ final class MeetingsController: ObservableObject {
         let start = segment.startOffset
         let previous = Array(session.sortedSegments.filter { $0.startOffset < start }.suffix(2).map(\.original))
         let text = segment.original
+        if LiveTranslator.appleOnly {
+            do {
+                let out: String
+                if session.sourceLanguage == target.code { out = text }           // nothing to translate
+                else {
+                    guard #available(macOS 26, *), appleStatus == .ready || session.sourceLanguage != "auto" else {
+                        throw LLMError.provider(tr("Apple only cần macOS 26 và ngôn ngữ nói cụ thể.", "Apple only needs macOS 26 and a fixed spoken language."))
+                    }
+                    out = try await AppleTranslator.shared.translate(text, from: session.sourceLanguage, to: target.code)
+                }
+                guard segment.modelContext != nil else { return }
+                segment.translation = out
+                segment.translationLanguage = target.code
+                speak(segment)
+            } catch {
+                guard segment.modelContext != nil else { return }
+                segment.translateFailed = true
+                report(error)
+            }
+            store.save()
+            return
+        }
         do {
             var acc = ""
             for try await d in translationClient().streamText(
@@ -351,10 +551,11 @@ final class MeetingsController: ObservableObject {
             if out.isEmpty { throw LLMError.badOutput }
             segment.translation = out                  // one database write per segment, not one per token
             segment.translationLanguage = target.code
+            speak(segment)
         } catch {
             guard segment.modelContext != nil else { return }
             segment.translateFailed = true
-            if errorText == nil { errorText = error.localizedDescription }
+            report(error)
         }
         store.save()
     }
@@ -372,20 +573,28 @@ final class MeetingsController: ObservableObject {
     func summarize(_ session: TranscriptSession) {
         let sid = session.id
         guard summaryState[sid] != .loading else { return }
-        guard !session.segments.isEmpty else {
-            summaryState[sid] = .failed(tr("Chưa có nội dung để tóm tắt.", "Nothing to summarize yet."))
+        let cut = viewFrom[sid]
+        let visible = visibleSegments(session)
+        guard !visible.isEmpty else {
+            summaryState[sid] = .failed(cut != nil ? tr("Chưa có nội dung nào sau lúc xoá màn hình. Bấm \"Toàn bộ\" để tóm tắt cả phiên.",
+                                                         "Nothing since the screen was cleared. Press \"Full\" to summarize the whole session.")
+                                                    : tr("Chưa có nội dung để tóm tắt.", "Nothing to summarize yet."))
             return
         }
+        let fromOffset = cut == nil ? 0 : (visible.first?.startOffset ?? 0)
         let sel = ProviderSelection.current
         let target = session.target
-        let transcript = MeetingPrompts.transcriptForSummary(session)
+        let transcript = MeetingPrompts.transcriptForSummary(session, since: cut)
+        let askBack = MeetingPrompts.askBackLanguage(for: session)
         summaryState[sid] = .loading
         Task {
             do {
-                let text = try await LLMRouter.chat(sel, system: MeetingPrompts.summarySystem(target: target),
+                let text = try await LLMRouter.chat(sel, system: MeetingPrompts.summarySystem(target: target, askBack: askBack),
                                                     prompt: "Transcript:\n\(transcript)\n\nWrite the summary now.")
                 guard session.modelContext != nil else { return }
                 session.summary = text
+                session.summaryFromOffset = fromOffset
+                session.summaryFromAt = cut?.timeIntervalSince1970 ?? 0
                 session.summaryVia = sel.label
                 session.updatedAt = Date()
                 self.store.save()

@@ -330,7 +330,9 @@ enum ModelCatalog {
 // MARK: Streaming plain text (live translation: first words show up in ~0.3 s)
 
 extension OpenAIClient {
-    func streamText(instructions: String, input: String) -> AsyncThrowingStream<String, Error> {
+    /// `finishOnTextDone`: end the stream when the text is complete instead of waiting for the final `response.completed`
+    /// event, which arrives about a second later (measured). Token usage of such calls is not recorded.
+    func streamText(instructions: String, input: String, finishOnTextDone: Bool = true) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { cont in
             let task = Task {
                 do {
@@ -371,6 +373,7 @@ extension OpenAIClient {
                               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
                               let type = j["type"] as? String else { continue }
                         if type == "response.output_text.delta", let delta = j["delta"] as? String { cont.yield(delta) }
+                        else if type == "response.output_text.done", finishOnTextDone { break }
                         else if type == "response.completed" {
                             UsageTracker.shared.recordOpenAI(usage: (j["response"] as? [String: Any])?["usage"] as? [String: Any])
                         } else if type == "response.failed" || type == "error" { throw LLMError.badOutput }

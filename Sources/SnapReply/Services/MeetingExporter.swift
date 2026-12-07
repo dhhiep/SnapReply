@@ -24,7 +24,8 @@ enum MeetingExporter {
         var out = ["# \(session.title)", "",
                    "_Recorded \(f.string(from: session.createdAt)) · \(clock(session.totalSeconds)) · source: \(source) · \(segs.count) segments_", ""]
         if includeSummary, !session.summary.isEmpty {
-            out += ["## Summary", "", session.summary, ""]
+            let scope = session.summaryFromOffset > 0 ? " (from \(clock(session.summaryFromOffset)) on)" : ""
+            out += ["## Summary\(scope)", "", session.summary, ""]
         }
         out += ["## Transcript", ""]
         for s in segs {

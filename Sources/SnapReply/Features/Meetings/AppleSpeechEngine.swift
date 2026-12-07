@@ -50,7 +50,7 @@ final class AppleSpeechEngine: TranscriptionEngine, @unchecked Sendable {
                     onSegment(TranscribedSegment(start: start.isFinite ? start : 0, end: end.isFinite ? end : 0, text: text))
                 }
             } catch {
-                onError(error)
+                if !MeetingsController.isCancellation(error) { onError(error) }
             }
         }
         try await analyzer.start(inputSequence: stream)

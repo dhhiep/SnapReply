@@ -41,8 +41,16 @@ enum MeetingFont {
 
 /// Popover with the font size stepper and colour dots.
 struct MeetingAppearancePopover: View {
+    var session: TranscriptSession? = nil
+    var onDownload: () -> Void = {}
+    @ObservedObject private var controller = MeetingsController.shared
+    @AppStorage(LiveTranslator.key) private var liveTranslator = LiveTranslator.apple.rawValue
+    @AppStorage(LiveTranslator.appleOnlyKey) private var appleOnly = false
     @AppStorage(MeetingFont.key) private var size = MeetingFont.defaultSize
     @AppStorage(MeetingTextColor.key) private var colorRaw = MeetingTextColor.auto.rawValue
+    @AppStorage(SpeechQueue.rateKey) private var speakRate = Double(SpeechQueue.defaultRate)
+    @AppStorage(SpeechOutput.earlyKey) private var speakEarly = true
+    @AppStorage(SpeechQueue.volumeKey) private var speakVolume = 1.0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -70,7 +78,115 @@ struct MeetingAppearancePopover: View {
                     }
                 }
             }
+            Divider()
+            Text(tr("Tốc độ đọc", "Reading speed")).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Image(systemName: "tortoise").foregroundStyle(.secondary)
+                Slider(value: $speakRate, in: Double(SpeechQueue.rateRange.lowerBound)...Double(SpeechQueue.rateRange.upperBound))
+                    .frame(width: 150)
+                Image(systemName: "hare").foregroundStyle(.secondary)
+                Text(String(format: "%.1f×", speakRate / 0.5)).monospacedDigit().frame(width: 36)
+            }
+            Divider()
+            Toggle(tr("Chỉ dùng Apple (không gọi OpenAI)", "Apple only (no OpenAI calls)"), isOn: $appleOnly)
+                .toggleStyle(.checkbox)
+                .help(tr("Nhận dạng, dịch hiển thị và giọng đọc đều chạy trên máy. Cần macOS 26, ngôn ngữ nói cụ thể và gói ngôn ngữ đã tải.",
+                         "Recognition, displayed translation and speech all run on this Mac. Needs macOS 26, a fixed spoken language and the downloaded language pack."))
+            if appleOnly { appleStatusRow }
+            Text(tr("Dịch dòng live & giọng đọc bằng", "Live line & speech translated by")).font(.caption).foregroundStyle(.secondary)
+            Picker("", selection: $liveTranslator) {
+                ForEach(LiveTranslator.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+            }
+            .labelsHidden().fixedSize()
+            if !appleOnly, liveTranslator == LiveTranslator.apple.rawValue { appleStatusRow }
+            Text(tr("Model dịch (OpenAI)", "Translation model (OpenAI)")).font(.caption).foregroundStyle(.secondary)
+            TranslateModelPicker().fixedSize()
+            Text(tr("Âm lượng đọc", "Reading volume")).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.fill").foregroundStyle(.secondary)
+                Slider(value: $speakVolume, in: 0...1).frame(width: 150)
+                Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
+                Text("\(Int((speakVolume * 100).rounded()))%").monospacedDigit().frame(width: 40)
+            }
+            Toggle(tr("Đọc sớm theo cụm (nhanh hơn)", "Speak early, phrase by phrase (faster)"), isOn: $speakEarly)
+                .toggleStyle(.checkbox)
+                .help(tr("Dịch và đọc từng cụm khi người ta còn đang nói, như phiên dịch đồng thời. Bản dịch đọc có thể khác chút so với bản dịch hiển thị.",
+                         "Translate and read each phrase while the speaker is still talking, like a simultaneous interpreter. The spoken wording can differ slightly from the displayed translation."))
         }
         .padding(14)
     }
+
+    @ViewBuilder private var appleStatusRow: some View {
+        switch controller.appleStatus {
+        case .ready:
+            Label(tr("Gói ngôn ngữ Apple đã cài: dịch trên máy", "Apple language pack installed: translating on this Mac"), systemImage: "checkmark.circle.fill")
+                .font(.caption).foregroundStyle(.green)
+        case .needsDownload:
+            VStack(alignment: .leading, spacing: 4) {
+                Text(tr("Chưa có gói ngôn ngữ cho cặp này, đang dùng OpenAI.", "No language pack for this pair yet; using OpenAI.")).font(.caption).foregroundStyle(.orange)
+                Button(tr("Tải gói ngôn ngữ…", "Download language pack…"), action: onDownload).controlSize(.small)
+            }
+        case .unsupported:
+            Text(tr("Apple không dịch cặp ngôn ngữ này; dùng OpenAI.", "Apple cannot translate this pair; using OpenAI.")).font(.caption).foregroundStyle(.orange)
+        case .notApplicable:
+            Text(tr("Cần chọn ngôn ngữ nói cụ thể (không Tự nhận diện) và macOS 26; hiện dùng OpenAI.",
+                    "Needs a fixed spoken language (not Auto) and macOS 26; using OpenAI for now."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Compact language menu: shows only the language name, the full list opens on click.
+struct LanguageDropdown: View {
+    @Binding var selection: String
+    var includeAuto = false
+    var disabled = false
+
+    private var label: String {
+        if selection == "auto" { return tr("Tự nhận diện", "Auto") }
+        return OutputLanguage.all.first { $0.code == selection }?.native ?? selection
+    }
+
+    var body: some View {
+        Menu {
+            Picker("", selection: $selection) {
+                if includeAuto { Text(tr("Tự nhận diện", "Auto-detect")).tag("auto") }
+                ForEach(OutputLanguage.all) { Text($0.display).tag($0.code) }
+            }
+            .pickerStyle(.inline).labelsHidden()
+        } label: {
+            Text(label).font(.callout)
+        }
+        .menuStyle(.button).controlSize(.small).fixedSize()
+        .disabled(disabled)
+    }
+}
+
+/// Dropdown for the model that translates live lines and phrases (smaller = faster, usually a little less natural).
+struct TranslateModelPicker: View {
+    @AppStorage(MeetingsController.translateModelKey) private var model = MeetingsController.defaultTranslateModel
+    var label: String = ""
+
+    static let suggested = ["gpt-5.4-nano", "gpt-4.1-mini", "gpt-4o-mini", "gpt-5.4-mini", "gpt-4.1"]
+
+    private var choices: [String] {
+        var list = Self.suggested
+        for m in AppSettings.openAIModelList where !list.contains(m) { list.append(m) }
+        if !list.contains(model) { list.insert(model, at: 0) }
+        return list
+    }
+
+    var body: some View {
+        Picker(label, selection: $model) {
+            ForEach(choices, id: \.self) { m in
+                Text(m == "gpt-5.4-nano" ? "gpt-5.4-nano · " + tr("nhanh nhất", "fastest")
+                     : m == "gpt-4.1-mini" ? "gpt-4.1-mini · " + tr("cân bằng", "balanced") : m).tag(m)
+            }
+        }
+        .labelsHidden(label.isEmpty)
+    }
+}
+
+private extension View {
+    @ViewBuilder func labelsHidden(_ hide: Bool) -> some View { if hide { self.labelsHidden() } else { self } }
 }
