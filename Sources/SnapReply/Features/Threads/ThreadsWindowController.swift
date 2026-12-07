@@ -14,7 +14,7 @@ final class ThreadsWindowController {
         if window == nil {
             let host = NSHostingController(rootView: ThreadsRootView().modelContainer(ThreadStore.shared.container))
             let w = NSWindow(contentViewController: host)
-            w.title = tr("SnapReply — Threads", "SnapReply — Threads")
+            w.title = "Threads"
             w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
             w.setContentSize(NSSize(width: 980, height: 680))
             w.isReleasedWhenClosed = false

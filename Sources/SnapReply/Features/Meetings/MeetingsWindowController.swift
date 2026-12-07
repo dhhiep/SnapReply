@@ -9,7 +9,7 @@ final class MeetingsWindowController {
         if window == nil {
             let host = NSHostingController(rootView: MeetingsRootView().modelContainer(ThreadStore.shared.container))
             let w = NSWindow(contentViewController: host)
-            w.title = tr("SnapReply — Phiên ghi âm", "SnapReply — Sessions")
+            w.title = tr("Phiên ghi âm", "Sessions")
             w.styleMask = [.titled, .closable, .resizable, .miniaturizable]
             w.setContentSize(NSSize(width: 980, height: 680))
             w.isReleasedWhenClosed = false
