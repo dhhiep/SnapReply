@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key><string>com.snapreply.app</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleName</key><string>SnapReply</string>
     <key>CFBundleDisplayName</key><string>SnapReply</string>
     <key>CFBundleExecutable</key><string>SnapReply</string>
