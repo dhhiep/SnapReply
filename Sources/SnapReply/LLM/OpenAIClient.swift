@@ -122,13 +122,13 @@ struct OpenAIClient {
         var content: [[String: Any]] = []
         var text = ""
         if let context { text += "Earlier in this conversation (oldest first):\n\(context)\n\n" }
-        text += "User idea (any language, usually \(OutputLanguage.explain.english)): \(idea)\n"
+        text += "My idea or instruction (any language, usually \(OutputLanguage.explain.english); it may be as short as \"reply for me\"): \(idea)\n"
         if ocrText.isEmpty, !jpegs.isEmpty {
-            text += "The conversation is in the attached screenshot(s) (consecutive tiles, top to bottom, may overlap)."
+            text += "The conversation is in the attached screenshot(s) (consecutive tiles, top to bottom, may overlap). Reply to the latest message from the other person."
             content.append(["type": "input_text", "text": text])
             for j in jpegs { content.append(["type": "input_image", "image_url": "data:image/jpeg;base64,\(j.base64EncodedString())"]) }
         } else {
-            text += "Latest message(s), OCR text:\n\(ocrText)"
+            text += "Latest message(s) from the other person (OCR text) that I am replying to:\n\(ocrText)"
             content.append(["type": "input_text", "text": text])
         }
         let body: [String: Any] = [

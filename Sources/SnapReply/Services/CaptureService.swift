@@ -43,8 +43,12 @@ enum OCRService {
             req.recognitionLanguages = recognitionLanguages(supported: supported)
             req.automaticallyDetectsLanguage = true
             try? VNImageRequestHandler(cgImage: cg).perform([req])
-            let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            return lines.joined(separator: "\n")
+            let lines: [OCRLine] = (req.results ?? []).compactMap { obs in
+                guard let text = obs.topCandidates(1).first?.string else { return nil }
+                return OCRLine(text: text, box: obs.boundingBox)
+            }
+            // keeps left/right bubble information as [them] / [me] tags when the capture looks like a two-sided chat
+            return ChatSideTagger.tag(lines)
         }.value
     }
 }

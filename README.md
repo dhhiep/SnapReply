@@ -13,7 +13,7 @@ Capture any region of the screen, get the **gist** of the message, type what you
 - Type your own idea in any language. Vision OCR reads Japanese, Korean, Chinese, European languages, Thai and Arabic as well as English and Vietnamese.
 
 **Quick Reply** (`⌥⇧R`)
-- Drag over a message → the gist appears right away (streamed), with short notes on idioms and tone. Switch between the gist and a full translation with the toggle in the panel header (each result is kept, so switching back is instant; your choice becomes the default).
+- In a chat capture SnapReply tells who wrote what: bubbles on the left are the other person's, bubbles on the right are yours, so replies answer *them* and take into account what you already said. Drag over a message → the gist appears right away (streamed), with short notes on idioms and tone. Switch between the gist and a full translation with the toggle in the panel header (each result is kept, so switching back is instant; your choice becomes the default).
 - **Discuss** tab: chat about the capture, add background or corrections, then re-read it with that context.
 - **Reply** tab: type your idea → reply options with a translation back into your language, option 1 auto-copied (`⌘1`–`⌘3` to copy another).
 - Rewrite any option (shorter, more polite, more casual, simpler, or your own instruction), or `/polish <text>` to fix your own writing.
@@ -24,7 +24,7 @@ Capture any region of the screen, get the **gist** of the message, type what you
 
 **Normal mode / Threads** (`⌥⇧T`)
 - Pick a thread (the most recent one is pre-selected, so `⌥⇧T` → `Enter` → drag is the fast path), capture into it, and keep a history.
-- Plain chat with the AI about the thread, plus slash commands: `/draft <idea>`, `/polish <text>`, `/scout <question about code>`.
+- The thread composer drafts replies by default: type what you want to say and get reply options (with no capture in the thread yet it chats instead). Type a slash for a suggestion list (arrow keys, Tab or Return to pick): `/chat <question>` to talk to the AI about the thread, `/polish <text>`, `/scout <question about code>`. The AI's answers render their markdown (bold, code) instead of showing the symbols.
 - Summaries (key points, to-dos, questions waiting for your reply), Markdown export, full-text search, pinned messages that always stay in the AI context, "sent" marking, AI-generated thread titles.
 - **/scout**: attach code folders to a thread and ask questions; the AI reads the code **read-only** and answers with `path:line` evidence.
 
@@ -62,6 +62,8 @@ Capture any region of the screen, get the **gist** of the message, type what you
 ./scripts/build-app.sh      # builds build/SnapReply.app
 open build/SnapReply.app
 ```
+
+The app icon is `Resources/AppIcon.icns`, drawn by code: change `scripts/make-icon.swift` and run `swift scripts/make-icon.swift` to regenerate it.
 
 The script signs the app with the first valid **Apple Development** identity on your Mac (override with `SIGN_IDENTITY="<name or hash>"`). A stable signature lets macOS keep the Screen Recording permission across rebuilds; without any identity it falls back to ad-hoc signing and the permission resets on every build.
 

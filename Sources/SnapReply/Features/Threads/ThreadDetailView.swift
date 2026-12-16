@@ -10,6 +10,7 @@ struct ThreadDetailView: View {
 
     @ObservedObject private var controller = ThreadsController.shared
     @State private var idea = ""
+    @State private var slashIndex = 0
     @FocusState private var ideaFocused: Bool
 
     @AppStorage(AppSettings.languageKey) private var language = AppLanguage.vi.rawValue
@@ -144,15 +145,26 @@ struct ThreadDetailView: View {
                 ProviderPickerRow()
                 LanguageMenu()
                 Spacer()
-                Text(tr("Chat · /draft <ý> · /polish <câu> · /scout <câu hỏi code>", "Chat · /draft <idea> · /polish <text> · /scout <code question>"))
+                Text(tr("Mặc định: soạn trả lời · gõ / để xem lệnh (/chat, /polish, /scout)", "Default: draft replies · type / for commands (/chat, /polish, /scout)"))
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if !slashSuggestions.isEmpty { slashList }
             HStack {
-                TextField(tr("Nhắn với AI về thread này…", "Message the AI about this thread…"), text: $idea, axis: .vertical)
+                TextField(tr("Gõ ý bạn muốn nói để AI soạn trả lời… (gõ / để xem lệnh)", "Type what you want to say and the AI drafts replies… (type / for commands)"), text: $idea, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1...6)
                     .focused($ideaFocused)
                     .onSubmit { send() }
+                    .onChange(of: idea) { _, _ in slashIndex = 0 }
+                    .onKeyPress(.downArrow) { moveSlash(1) }
+                    .onKeyPress(.upArrow) { moveSlash(-1) }
+                    .onKeyPress(.tab) { completeSlash() }
+                    .onKeyPress(.return) { completeSlash() }
+                    .onKeyPress(.escape) {
+                        if slashSuggestions.isEmpty { return .ignored }
+                        idea = ""
+                        return .handled
+                    }
                 Button(tr("Gửi", "Send"), action: send)
                     .disabled(idea.trimmingCharacters(in: .whitespaces).isEmpty || controller.draftState[thread.id] == .loading)
             }
@@ -171,6 +183,33 @@ struct ThreadDetailView: View {
             guard resp == .OK, let url = panel.url else { return }
             try? text.write(to: url, atomically: true, encoding: .utf8)
         }
+    }
+
+    // MARK: Slash command suggestions
+
+    private var slashSuggestions: [SlashCommand] { SlashCommand.suggestions(for: idea) }
+
+    private var slashList: some View {
+        SlashSuggestionList(commands: slashSuggestions, selected: slashIndex) { cmd in
+            idea = cmd.name + " "
+            ideaFocused = true
+        }
+    }
+
+    /// Up/Down move the highlight while suggestions are showing.
+    private func moveSlash(_ delta: Int) -> KeyPress.Result {
+        let n = slashSuggestions.count
+        guard n > 0 else { return .ignored }
+        slashIndex = (min(slashIndex, n - 1) + delta + n) % n
+        return .handled
+    }
+
+    /// Tab or Return completes the highlighted command instead of sending.
+    private func completeSlash() -> KeyPress.Result {
+        let list = slashSuggestions
+        guard !list.isEmpty else { return .ignored }
+        idea = list[min(slashIndex, list.count - 1)].name + " "
+        return .handled
     }
 
     private func send() {
@@ -284,7 +323,7 @@ private struct ReplyRow: View {
     }
 }
 
-private struct ChatBubble: View {
+struct ChatBubble: View {
     let message: ChatMessage
 
     var body: some View {
@@ -292,7 +331,8 @@ private struct ChatBubble: View {
         HStack {
             if mine { Spacer(minLength: 60) }
             VStack(alignment: .leading, spacing: 4) {
-                Text(message.content).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                // the AI's answers use markdown (**bold**, `code`, lists): render it; my own text stays literal
+                (mine ? Text(message.content) : markdownText(message.content)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 if !mine && !message.viaLabel.isEmpty {
                     Text("via " + message.viaLabel).font(.caption2).foregroundStyle(.tertiary)
                 }
@@ -304,10 +344,7 @@ private struct ChatBubble: View {
     }
 }
 
-private func markdownText(_ s: String) -> Text {
-    if let a = try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) { return Text(a) }
-    return Text(s)
-}
+private func markdownText(_ s: String) -> Text { Text(ChatMarkdown.attributed(s)) }
 
 private struct SummaryRow: View {
     let message: ChatMessage
@@ -430,5 +467,31 @@ private struct Thumbnail: View {
                 return CGImageSourceCreateThumbnailAtIndex(src, 0, o as CFDictionary)
             }.value
         }
+    }
+}
+
+/// The command suggestions shown above the composer while the user types `/…`.
+struct SlashSuggestionList: View {
+    let commands: [SlashCommand]
+    let selected: Int
+    let onPick: (SlashCommand) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(commands.enumerated()), id: \.element) { i, cmd in
+                HStack(spacing: 8) {
+                    Text(cmd.name).font(.system(.callout, design: .monospaced).bold())
+                    Text(cmd.argumentHint).font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(cmd.title).font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(i == min(selected, commands.count - 1) ? Color.accentColor.opacity(0.22) : Color.clear)
+                .contentShape(Rectangle())
+                .onTapGesture { onPick(cmd) }
+            }
+        }
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12)))
     }
 }

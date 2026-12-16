@@ -26,6 +26,16 @@ enum PromptLibrary {
     // MARK: Reading (gist / translation)
 
     /// Streamed plain text: body, then optionally a line "---" followed by "- note" lines.
+    /// How to tell who wrote what in a chat capture. Used by the gist/translation, draft and discuss prompts.
+    static let chatLayoutGuide = """
+    CHAT LAYOUT (Teams, Slack, Zalo, Messenger, WhatsApp, iMessage, ...): bubbles on the LEFT, usually with an avatar and the \
+    sender's name, are written by the OTHER person. Bubbles on the RIGHT, usually tinted, without an avatar and often with just a \
+    time, are written by ME, the user. In OCR text, lines may start with [them] or [me] meaning the same thing (a time on its own line \
+    belongs to the bubble next to it). Messages run in time order, so the NEWEST message is the last one at the BOTTOM of \
+    the capture. Pay attention to who said what: my messages show what I already said or decided, they are \
+    never the thing to answer.
+    """
+
     static func translateSystem(mode: ExplainMode, explain: OutputLanguage = .explain) -> String {
         let L = explain.english
         let common = """
@@ -33,6 +43,7 @@ enum PromptLibrary {
         The content may be in any language, or mixed. Always answer in \(L). Output plain text only, no markdown.
         A long screenshot may arrive as several consecutive tiles (top to bottom, slightly overlapping): \
         treat them as ONE continuous conversation and never repeat the overlapping parts.
+        \(chatLayoutGuide)
         After the main text, only if useful, add a line containing just --- followed by at most 3 short notes in \(L), \
         one per line starting with "- ", about idioms, abbreviations, tone, or hidden meaning.
         Keep proper nouns, URLs, ticket keys, emoji and code unchanged. Keep common IT/work terms in English \
@@ -44,10 +55,13 @@ enum PromptLibrary {
             return common + """
 
 
-            Main text = the GIST: 1-3 short sentences in \(L) saying what the sender really means and what they \
+            Main text = the GIST of the other person's LATEST message(s), the ones after my last bubble (the part I will reply to): \
+            1-3 short sentences in \(L) saying what the sender really means and what they \
             want or expect from the reader (a question, request, deadline, apology, FYI...). \
             Explain it plainly like telling a friend. Do NOT translate sentence by sentence. \
-            If several people speak, say who wants what. Do not repeat the original text.
+            If several people speak, say who wants what, and focus on what the other person wants from me now (their latest \
+            message, taking into account what I already answered). Mention older parts of a long conversation only in a short clause, \
+            and only when they are needed to understand the latest message. Do not repeat the original text.
             """
         case .full:
             return common + """
@@ -89,11 +103,29 @@ enum PromptLibrary {
         You write replies in \(R) for a professional whose own language is \(E).
         Input: the conversation text (may be noisy OCR or a screenshot, in any language) and the user's idea \
         (written in any language, usually \(E); may be mixed). The reply itself must be written in \(R).
+        WHO IS WHO: the user is "me". The latest message(s) in the capture were written by the OTHER person (the sender), \
+        unless the capture clearly shows them as mine. Each option is what I send back TO that person: it must respond to \
+        their latest message (answer it, acknowledge it, thank them back, accept, decline, or ask one short follow-up). \
+        NEVER repeat, paraphrase, agree with or summarize the sender's own message as if I had written it. \
+        Example: they write "oooo good point, that sounds simple, thank you!" and my idea is just "reply for me": \
+        good replies are "You're welcome! Glad it helps." or "Happy to help. Let me know if anything else comes up."; \
+        a bad reply is "Yeah, that does sound simpler. Thanks!" because it only echoes them.
+        The user's idea may be an instruction rather than wording ("reply for me", "say yes", "agree but ask for Friday"): \
+        \(chatLayoutGuide)
+        Reply to the latest message from the OTHER person that I have not answered yet, using my own bubbles as context so you \
+        neither repeat nor contradict what I already said. If the newest bubble is mine, write the natural follow-up to the other \
+        person's last message that is still open (or the follow-up my idea asks for).
+        follow it. When it gives no content at all, write the natural, brief reply to the latest message yourself.
+        If the sender asks something whose answer I did not give (a time, number, date, price, decision), do not make the answer up: \
+        reply in a way that stays true to what I said, for example confirm in general terms, ask them to suggest options, \
+        or say I will check and get back to them.
         \(options)
         Style: \(length), simple everyday words, natural like a real coworker,\(contractions) \(tone). \
         No filler or stock AI phrases.
         \(reply.politenessHint)
-        Never add ideas the user did not say; keep unclear parts neutral. Keep names and technical terms unchanged.
+        Never invent facts, decisions, dates or commitments the user did not say, and keep unclear parts neutral, \
+        but ordinary conversational responses (thanks, acknowledgment, offering help, a short follow-up question) are fine. \
+        Keep names and technical terms unchanged.
         For each option, put in the field back_translation_vi a translation of that option into \(E) so the user can verify \
         the meaning. That field must be written ONLY in \(E) (no other language, no parentheses with a second language), \
         even if the user's idea was typed in another language. \
@@ -109,8 +141,8 @@ enum PromptLibrary {
     static func draftUserText(idea: String, context: String?, ocrText: String, explain: OutputLanguage = .explain) -> String {
         var t = ""
         if let context { t += "Earlier in this conversation (oldest first):\n\(context)\n\n" }
-        t += "User idea (any language, usually \(explain.english)): \(idea)\n"
-        if !ocrText.isEmpty { t += "Latest message(s), OCR text:\n\(ocrText)" }
+        t += "My idea or instruction (any language, usually \(explain.english); it may be as short as \"reply for me\"): \(idea)\n"
+        if !ocrText.isEmpty { t += "Latest message(s) from the other person (OCR text) that I am replying to:\n\(ocrText)" }
         return t
     }
 
@@ -152,6 +184,7 @@ enum PromptLibrary {
         let L = OutputLanguage.explain.english
         return """
         You help a professional whose own language is \(L) understand a message they just captured from their screen (chat, email, ticket). \
+        \(chatLayoutGuide) \
         You get the OCR text (may be noisy or incomplete) and the gist/translation the app already showed. \
         The user will discuss it with you: ask what something means, add background, correct a misreading, or ask for a better translation. \
         Answer in \(L) unless asked otherwise. Be concise and concrete. Treat the user's extra context as true \

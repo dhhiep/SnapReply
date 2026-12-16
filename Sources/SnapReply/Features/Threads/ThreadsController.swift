@@ -169,32 +169,20 @@ final class ThreadsController: ObservableObject {
 
     /// Entry point for the thread composer.
     func send(_ raw: String, in thread: ChatThread) {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let lower = text.lowercased()
-        if lower == "/draft" || lower.hasPrefix("/draft ") || lower.hasPrefix("/draft\n") {
-            let idea = String(text.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if idea.isEmpty {
-                draftState[thread.id] = .failed(tr("Gõ “/draft <ý của bạn>” để soạn trả lời.", "Type “/draft <your idea>” to draft a reply."))
-            } else {
-                submitIdea(idea, in: thread)
+        let hasCapture = thread.messages.contains { $0.kind == .capture }
+        guard let route = ThreadRoute.route(raw, hasCapture: hasCapture) else { return }
+        switch route {
+        case .draft(let idea): submitIdea(idea, in: thread)
+        case .chat(let text): sendChat(text, in: thread)
+        case .polish(let text): polish(text, in: thread)
+        case .scout(let q): scout(q, in: thread)
+        case .missingArgument(let cmd):
+            switch cmd {
+            case .draft: draftState[thread.id] = .failed(tr("Gõ “/draft <ý của bạn>” (hoặc chỉ cần gõ ý của bạn) để soạn trả lời.", "Type “/draft <your idea>” (or just your idea) to draft a reply."))
+            case .chat: draftState[thread.id] = .failed(tr("Gõ “/chat <câu hỏi>” để chat với AI về thread.", "Type “/chat <question>” to chat with the AI about this thread."))
+            case .polish: draftState[thread.id] = .failed(tr("Gõ “/polish <câu tiếng Anh của bạn>” để sửa cho tự nhiên.", "Type “/polish <your English text>” to improve it."))
+            case .scout: draftState[thread.id] = .failed(tr("Gõ “/scout <câu hỏi về code>”, ví dụ “/scout refund xử lý ở đâu?”.", "Type “/scout <question about the code>”, e.g. “/scout where is refund handled?”."))
             }
-        } else if lower == "/polish" || lower.hasPrefix("/polish ") || lower.hasPrefix("/polish\n") {
-            let body = String(text.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if body.isEmpty {
-                draftState[thread.id] = .failed(tr("Gõ “/polish <câu tiếng Anh của bạn>” để sửa cho tự nhiên.", "Type “/polish <your English text>” to improve it."))
-            } else {
-                polish(body, in: thread)
-            }
-        } else if lower == "/scout" || lower.hasPrefix("/scout ") || lower.hasPrefix("/scout\n") {
-            let q = String(text.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if q.isEmpty {
-                draftState[thread.id] = .failed(tr("Gõ “/scout <câu hỏi về code>”, ví dụ “/scout refund xử lý ở đâu?”.", "Type “/scout <question about the code>”, e.g. “/scout where is refund handled?”."))
-            } else {
-                scout(q, in: thread)
-            }
-        } else {
-            sendChat(text, in: thread)
         }
     }
 
